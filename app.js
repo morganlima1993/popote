@@ -41,7 +41,7 @@ const DEFAULT_SETTINGS = {
   autoDinners: 5,
   weekendLunch: true,
 };
-const emptyState = () => ({ v: 0, plan: {}, checked: {}, favs: {}, ai: {}, extras: {}, validated: {}, settings: null, prices: {}, repere: {}, receipts: [] });
+const emptyState = () => ({ v: 0, plan: {}, checked: {}, favs: {}, ai: {}, extras: {}, validated: {}, settings: null, prices: {}, repere: {}, receipts: [], stock: { at: null, items: {} } });
 
 // Appliquer une opération (même code côté Apps Script)
 function applyOp(s, op) {
@@ -63,6 +63,12 @@ function applyOp(s, op) {
     case 'settings': s.settings = op.v; break;
     case 'extra': (s.extras[op.week] || (s.extras[op.week] = [])).push(op.item); break;
     case 'extradel': s.extras[op.week] = (s.extras[op.week] || []).filter((x) => x.id !== op.id); break;
+    case 'stock': {
+      s.stock = s.stock || { at: null, items: {} }; s.stock.items = s.stock.items || {};
+      if (op.q > 0) s.stock.items[op.key] = { ...(s.stock.items[op.key] || {}), ...(op.info || {}), q: op.q }; else delete s.stock.items[op.key];
+      s.stock.at = op.at; break;
+    }
+    case 'stockreset': s.stock = { at: op.at, items: {} }; break;
   }
 }
 
@@ -108,6 +114,21 @@ function seasonInfo(r, month = monthOf()) {
   let fresh = 0, off = 0, swapped = 0;
   for (const g of ingredients(r)) { if (!g.s) continue; if (g.s.includes(month)) fresh++; else if (g.fz) swapped++; else off++; }
   return { fresh, off, swapped, badge: fresh > 0 && off === 0 };
+}
+// ---------- Stock (inventaire) ----------
+const PERISHABLE = ['fl', 'vi', 'ch', 'cr', 'bo'];
+const stockItems = () => state.stock?.items || {};
+const stockAt = () => state.stock?.at || null;
+// l'inventaire s'applique à la semaine où il a été fait et à la suivante
+function stockAppliesTo(monday) {
+  const at = stockAt(); if (!at || !Object.keys(stockItems()).length) return false;
+  const m0 = mondayOf(new Date(at));
+  return monday === m0 || monday === addDays(m0, 7);
+}
+function stockScore(r) {
+  const it = stockItems(); let sc = 0;
+  for (const g of ingredients(r)) if (!g.pl && it[g.key]) sc += PERISHABLE.includes(g.r) ? 2 : 1;
+  return sc;
 }
 const isRep = (key) => !!(CATALOG[key]?.rep || state.repere?.[key]);
 const repTag = (key) => (isRep(key) ? ' <span class="reptag">Repère</span>' : '');
@@ -182,7 +203,7 @@ function render() {
   document.querySelectorAll('.tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === ui.tab));
   const v = $('#view');
   const y = window.scrollY;
-  v.innerHTML = { plan: viewPlan, recipes: viewRecipes, list: viewList, settings: viewSettings }[ui.tab]();
+  v.innerHTML = { plan: viewPlan, recipes: viewRecipes, list: viewList, stock: viewStock, settings: viewSettings }[ui.tab]();
   window.scrollTo(0, y);
 }
 
@@ -193,7 +214,7 @@ function recipeCard(r, extra = '') {
     <div class="em">${esc(r.e || '🍽️')}</div>
     ${r.ai ? '<span class="ai">✨</span>' : ''}<span class="cat">${cat.e || ''}</span>
     <div class="tt">${esc(r.t)}</div>
-    <div class="meta">⏱ ${fmtMin(r.m)}${r.ant ? ' · 🌴' : ''}${seasonInfo(r).badge ? ' · 🌱' : ''}${state.favs[r.id] ? ' · ⭐' : ''}</div>
+    <div class="meta">⏱ ${fmtMin(r.m)}${stockAt() && stockScore(r) >= 2 ? ' · 🧺' : ''}${r.ant ? ' · 🌴' : ''}${seasonInfo(r).badge ? ' · 🌱' : ''}${state.favs[r.id] ? ' · ⭐' : ''}</div>
   </div>`;
 }
 
@@ -235,15 +256,17 @@ function suggestions(monday, n = 10) {
   const recent = recentIds(monday);
   const rnd = seeded(ui.seed + parseYmd(monday).getTime() / 864e5);
   const month = monthOf(monday);
-  const score = (r) => (recent.has(r.id) ? 2 : 0) + (seasonInfo(r, month).off ? 1 : 0) - (state.favs[r.id] ? 0.5 : 0);
+  const useStock = stockAppliesTo(monday);
+  const score = (r) => (recent.has(r.id) ? 2 : 0) + (seasonInfo(r, month).off ? 1 : 0) - (state.favs[r.id] ? 0.5 : 0) - (useStock ? stockScore(r) * 0.8 : 0);
   const pool = shuffle(allRecipes().filter((r) => !inWeek.has(r.id)), rnd).sort((a, b) => score(a) - score(b));
   // garantir de la variété : au moins 2 poissons et 2 végé dans les idées
   const pick = [];
   const take = (c, k) => pool.filter((r) => r.c === c && !pick.includes(r)).slice(0, k).forEach((r) => pick.push(r));
+  if (useStock) pool.filter((r) => stockScore(r) >= 2).slice(0, 4).forEach((r) => pick.push(r));
   take('poisson', 2); take('vege', 2); take('volaille', 2);
   pool.filter((r) => r.ant && !pick.includes(r)).slice(0, 2).forEach((r) => pick.push(r));
   pool.forEach((r) => { if (pick.length < n && !pick.includes(r)) pick.push(r); });
-  return shuffle(pick, rnd);
+  return useStock ? pick.sort((a, b) => stockScore(b) - stockScore(a)) : shuffle(pick, rnd);
 }
 
 function viewPlan() {
@@ -280,7 +303,8 @@ function viewPlan() {
     <button data-act="nextweek" aria-label="Semaine suivante">›</button>
   </div>
   ${status}
-  <h3>Idées · glisse-les dans un jour 👇</h3>
+  <h3>Idées${stockAppliesTo(ui.week) ? ' · 🧺 priorité à ton stock' : ''} · glisse-les dans un jour 👇</h3>
+  ${!stockAppliesTo(ui.week) && !planned.length ? `<button class="btn small secondary" data-tab="stock" style="margin-bottom:6px">🧺 Faire l’inventaire d’abord (frigo, placard)</button>` : ''}
   <div class="ideas">${ideas}</div>
   <div class="row"><button class="btn small ghost" data-act="reshuffle">🔀 Autres idées</button>
     <button class="btn small ghost" data-act="autofill">🪄 Remplir ${s.autoDinners} dîners${s.weekendLunch ? ' + midis du week-end' : ''}</button>
@@ -321,7 +345,7 @@ function viewRecipes() {
   <div class="card aibox">
     <b>✨ Nouvelles idées avec l’IA</b>
     <div class="muted" style="margin:4px 0 8px">Décris une envie : de saison, un ingrédient à finir, un plat préféré des enfants…</div>
-    <div class="chips">${[['soir', '⚡ Soir rapide'], ['midi_ant', '🌴 Midi antillais'], ['weekend', '🕰 Week-end mijoté'], ['weekend_ant', '🌴 Week-end antillais']]
+    <div class="chips">${[['soir', '⚡ Soir rapide'], ['frigo', '🧺 Avec mon stock'], ['midi_ant', '🌴 Midi antillais'], ['weekend', '🕰 Week-end mijoté'], ['weekend_ant', '🌴 Week-end antillais']]
       .map(([k, l]) => `<button class="chip ${ui.aiMode === k ? 'on' : ''}" data-aimode="${k}">${l}</button>`).join('')}</div>
     <textarea id="aiPrompt" placeholder="ex : plats réconfortants avec du potiron, ou recettes avec des lentilles">${esc(ui.aiPrompt || '')}</textarea>
     <div class="row" style="margin-top:8px"><button class="btn orange grow" data-act="generate" id="genBtn">✨ Proposer 3 recettes</button></div>
@@ -351,7 +375,15 @@ function buildList(monday) {
   }
   let total = 0;
   const items = [];
-  for (const g of agg.values()) {
+  const useStock = stockAppliesTo(monday); const st = stockItems();
+  for (const p of [...pantry.values()]) if (useStock && st[p.key]) { pantry.delete(p.key); items.push({ key: p.key, n: p.n, r: 'stock', qty: '', cost: 0 }); }
+  for (const g0 of agg.values()) {
+    let g = g0;
+    if (useStock && st[g.key]) {
+      const have = st[g.key].q || 0;
+      if (have >= g.q * 0.9) { items.push({ key: g.key, n: g.n, r: 'stock', qty: `${fmtQty(g.q, g.u, g.unitName)} <span class="muted">(stock ${fmtQty(have, g.u, g.unitName)})</span>`, cost: 0, recipes: [...g.recipes] }); continue; }
+      g = { ...g, q: g.q - have, partial: have };
+    }
     let qty, cost = 0;
     const learned = state.prices?.[g.key]?.ppu;
     if (g.v || !g.pk) {
@@ -365,6 +397,7 @@ function buildList(monday) {
       if (g.pk > 1) qty += `<br><span class="muted">${fmtQty(g.q, g.u, g.unitName)} utilisés</span>`;
     }
     total += cost;
+    if (g.partial) qty += `<br><span class="muted">déjà ${fmtQty(g.partial, g.u, g.unitName)} en stock</span>`;
     items.push({ key: g.key, n: g.n, r: g.r || 'au', qty, cost, learned: !!learned, swapped: g.swappedFrom, recipes: [...g.recipes] });
   }
   for (const p of pantry.values()) items.push({ key: p.key, n: p.n, r: 'pl', qty: '', cost: 0, recipes: [] });
@@ -376,9 +409,9 @@ function viewList() {
   const w = ui.week;
   const { items, total } = buildList(w);
   const checked = state.checked?.[w] || {};
-  const n = items.filter((i) => i.r !== 'pl').length;
-  const done = items.filter((i) => i.r !== 'pl' && checked[i.key]).length;
-  const groups = RAYONS.map(([k, label]) => {
+  const n = items.filter((i) => i.r !== 'pl' && i.r !== 'stock').length;
+  const done = items.filter((i) => i.r !== 'pl' && i.r !== 'stock' && checked[i.key]).length;
+  const groups = [...RAYONS, ['stock', `🧺 Déjà à la maison (inventaire du ${stockAt() ? new Date(stockAt()).toLocaleDateString('fr-FR') : ''})`]].map(([k, label]) => {
     const its = items.filter((i) => i.r === k).sort((a, b) => a.n.localeCompare(b.n));
     if (!its.length) return '';
     return `<h3>${label}</h3><div class="card">${its.map((i) => `
@@ -399,7 +432,7 @@ function viewList() {
     <div class="muted">Prix indicatifs Marque Repère${Object.keys(state.prices || {}).length ? `, dont <b>${Object.keys(state.prices).length} prix réels</b> appris de tes tickets` : ''}. Arrondi au conditionnement supérieur.</div></div>` : '<p class="muted">Aucun repas planifié cette semaine. Ajoute des recettes dans le planning.</p>'}
   <div class="card" style="margin-top:10px"><b>📷 Ticket de caisse</b>
     <div class="muted" style="margin:4px 0 8px">Photographie ton ticket Leclerc : Popote apprend les vrais prix et repère les produits Marque Repère.</div>
-    <label class="btn secondary block" style="text-align:center">📷 Scanner un ticket<input type="file" accept="image/*" id="receiptInput" hidden></label>
+    <label class="btn secondary block" style="text-align:center">📷 Scanner un ticket (photo, capture ou PDF)<input type="file" accept="image/*,application/pdf" id="receiptInput" hidden></label>
     ${(state.receipts || []).length ? `<div class="muted" style="margin-top:6px">Derniers tickets : ${state.receipts.slice(-3).reverse().map((x) => `${esc(x.date || '')} ${euro(x.total || 0)}`).join(' · ')}</div>` : ''}
   </div>
   <div class="row" style="margin:10px 0"><input class="search grow" id="extraInput" placeholder="Ajouter un article (couches, fruits, goûters…)"><button class="btn small" data-act="addextra">Ajouter</button></div>
@@ -412,11 +445,55 @@ function listText(monday) {
   const checked = state.checked?.[monday] || {};
   let out = `🛒 Courses Leclerc, semaine du ${fmtDate(monday, { day: 'numeric', month: 'long' })} (≈ ${euro(total)})\n`;
   for (const [k, label] of RAYONS) {
-    const its = items.filter((i) => i.r === k && !checked[i.key]);
+    const its = items.filter((i) => i.r === k && !checked[i.key] && i.r !== 'stock');
     if (!its.length) continue;
     out += `\n${label}\n` + its.map((i) => `• ${i.n}${i.qty ? ' : ' + i.qty.replace(/<[^>]+>/g, '') : ''}`).join('\n') + '\n';
   }
   return out;
+}
+
+// ---------- Vue Stock ----------
+function stepFor(c) { return c.u === 'g' || c.u === 'ml' ? (c.v || !c.pk || c.pk > 1000 ? 100 : c.pk) : 1; }
+function viewStock() {
+  const it = stockItems();
+  const keys = Object.keys(it);
+  const info = (k) => CATALOG[k] || { n: it[k].n || k, u: it[k].u || 'pc', r: it[k].r || 'au' };
+  const groups = RAYONS.map(([r, label]) => {
+    const ks = keys.filter((k) => (info(k).r || 'au') === r).sort((a, b) => info(a).n.localeCompare(info(b).n));
+    if (!ks.length) return '';
+    return `<h3>${label}</h3><div class="card">${ks.map((k) => { const c = info(k); const q = it[k].q;
+      return `<div class="li"><span class="name">${esc(c.n)}${repTag(k)}</span>
+        ${c.pl ? '<span class="q">✔ en stock</span>' : `<button class="btn small ghost" data-stockstep="${esc(k)}" data-dir="-1">−</button>
+        <span class="q" style="min-width:64px">${fmtQty(q, c.u, c.unitName)}</span>
+        <button class="btn small ghost" data-stockstep="${esc(k)}" data-dir="1">+</button>`}
+        <button class="del" data-stockdel="${esc(k)}" aria-label="Retirer">×</button></div>`; }).join('')}</div>`;
+  }).join('');
+  const options = Object.entries(CATALOG).filter(([k]) => !it[k]).map(([k, c]) => `<option value="${esc(c.n)}"></option>`).join('');
+  return `
+  <h2>🧺 Inventaire</h2>
+  <div class="muted" style="margin:0 4px 8px">${stockAt() ? `Mis à jour le ${new Date(stockAt()).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' })} · ${keys.length} produit(s). Il sert pour la semaine en cours et la suivante.` : 'Fais le tour du frigo et des placards avant de planifier : Popote propose d’abord les recettes qui les utilisent et les retire de la liste de courses.'}</div>
+  <div class="actions">
+    <label class="btn orange full" style="text-align:center">📷 Photo du frigo / placard / congélateur<input type="file" accept="image/*" multiple id="stockPhoto" hidden></label>
+    <input class="search full" id="stockAdd" list="catalogList" placeholder="➕ Ajouter un produit (tape son nom)">
+    <datalist id="catalogList">${options}</datalist>
+  </div>
+  ${groups || '<p class="muted">Stock vide.</p>'}
+  <div class="actions">
+    <button class="btn" data-act="stockplan">➡️ Planifier avec ce stock</button>
+    <button class="btn ghost" data-act="stockreset">🗑 Vider l’inventaire</button>
+    <button class="btn secondary full" data-act="stockai">✨ L’IA invente 3 recettes avec mon stock</button>
+  </div>`;
+}
+
+async function stockPhoto(files) {
+  if (!cfg.url) { toast('Configure d’abord la synchronisation ⚙️'); return; }
+  busy('Inventaire en cours… (≈ 30 à 60 s)');
+  try {
+    const parts = []; for (const f of [...files].slice(0, 4)) parts.push(await fileToPart(f));
+    const j = await api('inventory', { parts, catalog: catalogText(), at: new Date().toISOString() });
+    adoptServer(j.state); closeSheet();
+    toast(`🧺 ${j.added} produit(s) ajouté(s). Vérifie les quantités`, 4000);
+  } catch (e) { closeSheet(); toast('❌ ' + e.message, 6000); }
 }
 
 // ---------- Configuration ----------
@@ -564,7 +641,9 @@ function autofill() {
     const pool = allRecipes().filter((r) => r.c === c && !used.has(r.id) && r.m <= 30 && seasonInfo(r, monthOf(day)).off === 0);
     const fresh = pool.filter((r) => !recent.has(r.id));
     const cand = (fresh.length ? fresh : pool);
-    const weighted = cand.flatMap((r) => state.favs[r.id] ? [r, r] : [r]);
+    const useStock = stockAppliesTo(ui.week);
+    const ranked = useStock ? cand.slice().sort((a, b) => stockScore(b) - stockScore(a)).slice(0, Math.max(3, cand.filter((r) => stockScore(r) >= 2).length)) : cand;
+    const weighted = ranked.flatMap((r) => state.favs[r.id] ? [r, r] : [r]);
     const r = weighted[Math.floor(Math.random() * weighted.length)];
     if (!r) continue;
     used.add(r.id);
@@ -663,7 +742,8 @@ async function generateAI() {
   const btn = $('#genBtn'); btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> L’IA cuisine… (≈ 30 s)';
   try {
     const catalog = catalogText();
-    const j = await api('generate', { prompt, mode: ui.aiMode || 'soir', month: new Date().getMonth() + 1, count: 3, avoid: allRecipes().map((r) => r.t), catalog });
+    const stock = Object.entries(stockItems()).map(([k, v]) => `${(CATALOG[k] || v).n} : ${CATALOG[k]?.pl ? 'oui' : fmtQty(v.q, (CATALOG[k] || v).u, (CATALOG[k] || {}).unitName)}`).join('\n');
+    const j = await api('generate', { prompt, stock, mode: ui.aiMode || 'soir', month: new Date().getMonth() + 1, count: 3, avoid: allRecipes().map((r) => r.t), catalog });
     adoptServer(j.state);
     ui.filter = 'ai'; render();
     toast(`✨ ${j.added} nouvelle(s) recette(s) ajoutée(s)`);
@@ -694,6 +774,11 @@ document.addEventListener('click', async (e) => {
   const place = t.closest('[data-place]');
   if (place) { placeRecipe(place.dataset.place, place.dataset.id); closeSheet(); toast('Ajouté au planning ✔'); return; }
 
+  const sstep = t.closest('[data-stockstep]');
+  if (sstep) { const k = sstep.dataset.stockstep; const c = CATALOG[k] || { u: stockItems()[k]?.u || 'pc' }; const cur = stockItems()[k]?.q || 0;
+    commit({ t: 'stock', key: k, q: Math.max(0, cur + stepFor(c) * Number(sstep.dataset.dir)), at: new Date().toISOString() }); return; }
+  const sdel = t.closest('[data-stockdel]');
+  if (sdel) { commit({ t: 'stock', key: sdel.dataset.stockdel, q: 0, at: new Date().toISOString() }); return; }
   const aim = t.closest('[data-aimode]');
   if (aim) { ui.aiPrompt = $('#aiPrompt')?.value || ''; ui.aiMode = aim.dataset.aimode; render(); return; }
   const filter = t.closest('[data-filter]');
@@ -749,6 +834,9 @@ document.addEventListener('click', async (e) => {
         try { await api('setkey', { key }); ui.aiOk = true; toast('✅ Clé IA enregistrée dans ton script Google'); render(); } catch (err) { toast('❌ ' + err.message, 5000); }
         return;
       }
+      case 'stockreset': if (confirm('Vider tout l’inventaire ?')) commit({ t: 'stockreset', at: new Date().toISOString() }); return;
+      case 'stockplan': ui.tab = 'plan'; if (stockAt()) ui.week = mondayOf(new Date(stockAt())); render(); window.scrollTo(0, 0); return;
+      case 'stockai': ui.tab = 'recipes'; ui.aiMode = 'frigo'; render(); window.scrollTo(0, 0); return;
       case 'importtext': { const t = $('#importText').value.trim(); if (t) importRecipe([], t); return; }
       case 'addmember': { const s = settings(); commit({ t: 'settings', v: { ...s, members: [...readMembersForm(), { n: 'Nouvelle personne', c: 1, lunch: false }] } }); return; }
       case 'delmember': { const s = settings(); const m = readMembersForm(); m.pop(); commit({ t: 'settings', v: { ...s, members: m } }); return; }
@@ -770,6 +858,13 @@ document.addEventListener('click', async (e) => {
 
 document.addEventListener('change', (e) => {
   if (e.target.id === 'receiptInput' && e.target.files[0]) { scanReceipt(e.target.files[0]); e.target.value = ''; return; }
+  if (e.target.id === 'stockPhoto' && e.target.files.length) { stockPhoto(e.target.files); e.target.value = ''; return; }
+  if (e.target.id === 'stockAdd') {
+    const name = e.target.value.trim(); const k = Object.keys(CATALOG).find((x) => CATALOG[x].n === name);
+    if (k) { const c = CATALOG[k]; commit({ t: 'stock', key: k, q: c.pl ? 1 : (c.u === 'pc' ? 1 : stepFor(c)), at: new Date().toISOString() }); }
+    else if (name) { commit({ t: 'stock', key: 'x:' + name.toLowerCase(), q: 1, info: { n: name, u: 'pc', r: 'au' }, at: new Date().toISOString() }); }
+    return;
+  }
   if (e.target.id === 'importInput' && e.target.files.length) { importRecipe([...e.target.files]); e.target.value = ''; return; }
   const c = e.target.closest('[data-check]');
   if (c) commit({ t: 'check', week: ui.week, key: c.dataset.check, v: c.checked });
