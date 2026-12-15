@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Popote</title>
+  <meta name="theme-color" content="#2f6f4f">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Popote">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">🍲 Popote</div>
+    <button class="sync" id="sync" data-act="sync" aria-label="Synchroniser">●</button>
+  </header>
+
+  <button id="update" class="update hidden">🆕 Nouvelle version de Popote · <b>Mettre à jour</b></button>
+  <main id="view"></main>
+
+  <nav class="tabs">
+    <button data-tab="plan">📅<span>Planning</span></button>
+    <button data-tab="recipes">📖<span>Recettes</span></button>
+    <button data-tab="list">🛒<span>Courses</span></button>
+    <button data-tab="settings">⚙️<span>Réglages</span></button>
+  </nav>
+
+  <div id="sheet" class="sheet hidden" role="dialog" aria-modal="true">
+    <div class="sheet-backdrop" data-act="close"></div>
+    <div class="sheet-body" id="sheetBody"></div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="data.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
