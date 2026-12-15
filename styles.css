@@ -153,3 +153,6 @@ body.dragging { overflow: hidden; }
 }
 
 .update { display: block; width: calc(100% - 24px); max-width: 736px; margin: 10px auto 0; border: 0; border-radius: 12px; padding: 12px; background: var(--green); color: #fff; font-size: 15px; box-shadow: 0 6px 20px rgba(47,111,79,.3); }
+.reptag { display: inline-block; font-size: 10px; font-weight: 700; color: #c8102e; border: 1px solid #c8102e; border-radius: 4px; padding: 0 4px; margin-left: 4px; vertical-align: 1px; }
+.sync:not(.ok):not(.busy) { color: var(--red); }
+textarea { width: 100%; min-height: 60px; border: 1px solid var(--line); border-radius: 12px; padding: 10px; resize: vertical; background: #fff; }

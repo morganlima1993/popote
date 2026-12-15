@@ -39,8 +39,9 @@ const DEFAULT_SETTINGS = {
   hfPrice: 100,
   hfMeals: 5,
   autoDinners: 5,
+  weekendLunch: true,
 };
-const emptyState = () => ({ v: 0, plan: {}, checked: {}, favs: {}, ai: {}, extras: {}, validated: {}, settings: null });
+const emptyState = () => ({ v: 0, plan: {}, checked: {}, favs: {}, ai: {}, extras: {}, validated: {}, settings: null, prices: {}, repere: {}, receipts: [] });
 
 // Appliquer une opération (même code côté Apps Script)
 function applyOp(s, op) {
@@ -92,7 +93,24 @@ function ingredients(r) {
 }
 const factorDinner = () => settings().members.reduce((a, m) => a + Number(m.c || 0), 0);
 const factorLunch = () => settings().members.filter((m) => m.lunch).reduce((a, m) => a + Number(m.c || 0), 0);
-const factorFor = (slot) => (slot === 'l' ? factorLunch() : factorDinner());
+const isWeekend = (date) => date && [0, 6].includes(parseYmd(date).getDay());
+const factorFor = (slot, date) => (slot === 'l' && !isWeekend(date) ? factorLunch() : factorDinner());
+const monthOf = (date) => (date ? parseYmd(date) : new Date()).getMonth() + 1;
+
+// Saison : produit frais hors saison -> équivalent surgelé si disponible
+function seasonal(g, month) {
+  if (!g.s || g.s.includes(month)) return g;
+  if (g.fz && CATALOG[g.fz[0]]) { const f = CATALOG[g.fz[0]]; return { ...f, key: g.fz[0], q: g.q * g.fz[1], swappedFrom: g.n }; }
+  return { ...g, offSeason: 1 };
+}
+function ingredientsFor(r, date) { const m = monthOf(date); return ingredients(r).map((g) => seasonal(g, m)); }
+function seasonInfo(r, month = monthOf()) {
+  let fresh = 0, off = 0, swapped = 0;
+  for (const g of ingredients(r)) { if (!g.s) continue; if (g.s.includes(month)) fresh++; else if (g.fz) swapped++; else off++; }
+  return { fresh, off, swapped, badge: fresh > 0 && off === 0 };
+}
+const isRep = (key) => !!(CATALOG[key]?.rep || state.repere?.[key]);
+const repTag = (key) => (isRep(key) ? ' <span class="reptag">Repère</span>' : '');
 
 function fmtQty(q, u, unitName) {
   if (u === 'g') return q >= 1000 ? `${(Math.round(q / 50) * 50 / 1000).toLocaleString('fr-FR')} kg` : `${Math.max(10, Math.round(q / 10) * 10)} g`;
@@ -102,8 +120,9 @@ function fmtQty(q, u, unitName) {
   return unitName ? `${txt} ${unitName}${n > 1 ? 's' : ''}` : txt;
 }
 
-function recipeIngredientLines(r, factor) {
-  return ingredients(r).map((g) => ({ name: g.n, qty: g.pl ? '' : fmtQty(g.q * factor, g.u, g.unitName) }));
+function recipeIngredientLines(r, factor, date) {
+  return ingredientsFor(r, date).map((g) => ({ key: g.key, name: g.n, qty: g.pl ? '' : fmtQty(g.q * factor, g.u, g.unitName),
+    note: g.swappedFrom ? `❄️ surgelé (${g.swappedFrom.toLowerCase()} hors saison)` : g.offSeason ? 'hors saison' : '' }));
 }
 
 // ---------- Synchronisation ----------
@@ -167,13 +186,14 @@ function render() {
   window.scrollTo(0, y);
 }
 
+const fmtMin = (m) => (m >= 60 ? `${Math.floor(m / 60)} h${m % 60 ? pad(m % 60) : ''}` : `${m} min`);
 function recipeCard(r, extra = '') {
   const cat = CATS[r.c] || {};
   return `<div class="rc" data-drag="${esc(r.id)}" data-open="${esc(r.id)}" ${extra}>
     <div class="em">${esc(r.e || '🍽️')}</div>
     ${r.ai ? '<span class="ai">✨</span>' : ''}<span class="cat">${cat.e || ''}</span>
     <div class="tt">${esc(r.t)}</div>
-    <div class="meta">⏱ ${r.m} min${state.favs[r.id] ? ' · ⭐' : ''}</div>
+    <div class="meta">⏱ ${fmtMin(r.m)}${r.ant ? ' · 🌴' : ''}${seasonInfo(r).badge ? ' · 🌱' : ''}${state.favs[r.id] ? ' · ⭐' : ''}</div>
   </div>`;
 }
 
@@ -214,12 +234,14 @@ function suggestions(monday, n = 10) {
   const inWeek = new Set(weekPlanned(monday).map((x) => x.r.id));
   const recent = recentIds(monday);
   const rnd = seeded(ui.seed + parseYmd(monday).getTime() / 864e5);
-  const pool = shuffle(allRecipes().filter((r) => !inWeek.has(r.id)), rnd)
-    .sort((a, b) => (recent.has(a.id) - recent.has(b.id)) || ((state.favs[b.id] ? 1 : 0) - (state.favs[a.id] ? 1 : 0)) * (rnd() < 0.5 ? 1 : 0));
+  const month = monthOf(monday);
+  const score = (r) => (recent.has(r.id) ? 2 : 0) + (seasonInfo(r, month).off ? 1 : 0) - (state.favs[r.id] ? 0.5 : 0);
+  const pool = shuffle(allRecipes().filter((r) => !inWeek.has(r.id)), rnd).sort((a, b) => score(a) - score(b));
   // garantir de la variété : au moins 2 poissons et 2 végé dans les idées
   const pick = [];
   const take = (c, k) => pool.filter((r) => r.c === c && !pick.includes(r)).slice(0, k).forEach((r) => pick.push(r));
   take('poisson', 2); take('vege', 2); take('volaille', 2);
+  pool.filter((r) => r.ant && !pick.includes(r)).slice(0, 2).forEach((r) => pick.push(r));
   pool.forEach((r) => { if (pick.length < n && !pick.includes(r)) pick.push(r); });
   return shuffle(pick, rnd);
 }
@@ -241,7 +263,7 @@ function viewPlan() {
     return `<div class="slot filled ${slot === 'l' ? 'lunch' : ''}" data-drop="${d}|${slot}">
       <div class="lbl">${lbl}</div>
       <div class="rc" style="border:0;background:none;padding:0;flex:1;display:flex;gap:8px;align-items:center" data-drag="${esc(r.id)}" data-from="${d}|${slot}" data-open="${esc(r.id)}" data-slot="${d}|${slot}">
-        <div class="em">${esc(r.e)}</div><div><div class="tt">${esc(r.t)}</div><div class="meta">⏱ ${r.m} min · ${(CATS[r.c] || {}).e || ''}</div></div>
+        <div class="em">${esc(r.e)}</div><div><div class="tt">${esc(r.t)}</div><div class="meta">⏱ ${fmtMin(r.m)} · ${(CATS[r.c] || {}).e || ''}${r.ant ? ' 🌴' : ''}${r.m > 30 && !isWeekend(d) ? ' · ⚠️ long pour un soir' : ''}</div></div>
       </div></div>`;
   };
 
@@ -251,7 +273,7 @@ function viewPlan() {
   const dinners = planned.filter((x) => x.slot === 'd').length;
   const hfCost = (s.hfPrice / s.hfMeals) * planned.length;
 
-  return `
+  return `${cfg.url ? '' : onboardingCard()}
   <div class="weeknav">
     <button data-act="prevweek" aria-label="Semaine précédente">‹</button>
     <div class="label">Semaine du ${fmtDate(ui.week, { day: 'numeric', month: 'long' })}<small>${dinners} dîner(s) · ${planned.length - dinners} midi(s)</small></div>
@@ -261,13 +283,13 @@ function viewPlan() {
   <h3>Idées · glisse-les dans un jour 👇</h3>
   <div class="ideas">${ideas}</div>
   <div class="row"><button class="btn small ghost" data-act="reshuffle">🔀 Autres idées</button>
-    <button class="btn small ghost" data-act="autofill">🪄 Remplir ${s.autoDinners} dîners</button>
-    <button class="btn small ghost" data-act="togglelunch">${ui.showLunch ? '🙈 Masquer' : '🥗 Afficher'} les midis</button></div>
+    <button class="btn small ghost" data-act="autofill">🪄 Remplir ${s.autoDinners} dîners${s.weekendLunch ? ' + midis du week-end' : ''}</button>
+    <button class="btn small ghost" data-act="togglelunch">${ui.showLunch ? '🙈 Masquer' : '🥗 Afficher'} les midis en semaine</button></div>
   <div class="balance">${bal.html}</div>
   <div class="days">
     ${days.map((d, i) => `<div class="day ${d === today ? 'today' : ''}">
       <div class="dh">${DAY_NAMES[i]} <span>${fmtDate(d)}</span></div>
-      ${ui.showLunch && i < 5 ? slotHtml(d, 'l') : ''}
+      ${(ui.showLunch && i < 5) || i >= 5 ? slotHtml(d, 'l') : ''}
       ${slotHtml(d, 'd')}
     </div>`).join('')}
   </div>
@@ -288,16 +310,28 @@ function viewRecipes() {
   let rs = allRecipes();
   if (ui.filter === 'fav') rs = rs.filter((r) => state.favs[r.id]);
   else if (ui.filter === 'ai') rs = rs.filter((r) => r.ai);
+  else if (ui.filter === 'ant') rs = rs.filter((r) => r.ant);
+  else if (ui.filter === 'long') rs = rs.filter((r) => r.m > 30);
+  else if (ui.filter === 'season') rs = rs.filter((r) => seasonInfo(r).badge);
   else if (ui.filter !== 'all') rs = rs.filter((r) => r.c === ui.filter);
   if (q) rs = rs.filter((r) => (r.t + ' ' + ingredients(r).map((g) => g.n).join(' ')).toLowerCase().includes(q));
-  const chips = [['all', 'Toutes'], ['fav', '⭐ Favoris'], ['ai', '✨ IA'], ...Object.entries(CATS).map(([k, c]) => [k, c.e + ' ' + c.n])]
+  const chips = [['all', 'Toutes'], ['fav', '⭐ Favoris'], ['season', '🌱 De saison'], ['ant', '🌴 Antillais'], ['long', '🕰 Week-end'], ['ai', '✨ IA & importées'], ...Object.entries(CATS).map(([k, c]) => [k, c.e + ' ' + c.n])]
     .map(([k, l]) => `<button class="chip ${ui.filter === k ? 'on' : ''}" data-filter="${k}">${l}</button>`).join('');
   return `
   <div class="card aibox">
     <b>✨ Nouvelles idées avec l’IA</b>
     <div class="muted" style="margin:4px 0 8px">Décris une envie : de saison, un ingrédient à finir, un plat préféré des enfants…</div>
-    <textarea id="aiPrompt" placeholder="ex : plats réconfortants d’hiver avec du potiron, ou recettes avec des lentilles"></textarea>
+    <div class="chips">${[['soir', '⚡ Soir rapide'], ['midi_ant', '🌴 Midi antillais'], ['weekend', '🕰 Week-end mijoté'], ['weekend_ant', '🌴 Week-end antillais']]
+      .map(([k, l]) => `<button class="chip ${ui.aiMode === k ? 'on' : ''}" data-aimode="${k}">${l}</button>`).join('')}</div>
+    <textarea id="aiPrompt" placeholder="ex : plats réconfortants avec du potiron, ou recettes avec des lentilles">${esc(ui.aiPrompt || '')}</textarea>
     <div class="row" style="margin-top:8px"><button class="btn orange grow" data-act="generate" id="genBtn">✨ Proposer 3 recettes</button></div>
+  </div>
+  <div class="card" style="margin-top:10px">
+    <b>📥 Importer une recette</b>
+    <div class="muted" style="margin:4px 0 8px">Photo d’une fiche HelloFresh (recto + verso), PDF ou texte copié : Popote la convertit avec les produits Leclerc et vos portions.</div>
+    <label class="btn secondary block" style="text-align:center">📷 Choisir photo(s) ou PDF<input type="file" accept="image/*,application/pdf" multiple id="importInput" hidden></label>
+    <textarea id="importText" placeholder="…ou colle ici le texte d’une recette" style="margin-top:8px"></textarea>
+    <button class="btn block" data-act="importtext" style="margin-top:6px">Importer le texte</button>
   </div>
   <input class="search" id="search" placeholder="🔍 Rechercher (nom, ingrédient…)" value="${esc(ui.q)}" style="margin-top:12px">
   <div class="chips">${chips}</div>
@@ -307,9 +341,9 @@ function viewRecipes() {
 // ---------- Liste de courses ----------
 function buildList(monday) {
   const agg = new Map(); const pantry = new Map();
-  for (const { slot, r } of weekPlanned(monday)) {
-    const f = factorFor(slot);
-    for (const g of ingredients(r)) {
+  for (const { date, slot, r } of weekPlanned(monday)) {
+    const f = factorFor(slot, date);
+    for (const g of ingredientsFor(r, date)) {
       if (g.pl || g.r === 'pl') { pantry.set(g.key, { key: g.key, n: g.n, r: 'pl' }); continue; }
       const cur = agg.get(g.key) || { ...g, q: 0, recipes: new Set() };
       cur.q += g.q * f; cur.recipes.add(r.t); agg.set(g.key, cur);
@@ -319,18 +353,19 @@ function buildList(monday) {
   const items = [];
   for (const g of agg.values()) {
     let qty, cost = 0;
+    const learned = state.prices?.[g.key]?.ppu;
     if (g.v || !g.pk) {
       qty = fmtQty(g.q, g.u, g.unitName);
-      cost = g.pk ? (g.q / g.pk) * g.pp : 0;
+      cost = learned ? g.q * learned : g.pk ? (g.q / g.pk) * g.pp : 0;
     } else {
       const packs = Math.max(1, Math.ceil(g.q / g.pk - 0.08));
       if (g.u === 'pc' && g.pk === 1 && !g.pn) qty = String(packs);
       else qty = g.pn ? `${packs} ${g.pn}` : `${packs} × ${fmtQty(g.pk, g.u)}`;
-      cost = packs * g.pp;
+      cost = learned ? packs * g.pk * learned : packs * g.pp;
       if (g.pk > 1) qty += `<br><span class="muted">${fmtQty(g.q, g.u, g.unitName)} utilisés</span>`;
     }
     total += cost;
-    items.push({ key: g.key, n: g.n, r: g.r || 'au', qty, cost, recipes: [...g.recipes] });
+    items.push({ key: g.key, n: g.n, r: g.r || 'au', qty, cost, learned: !!learned, swapped: g.swappedFrom, recipes: [...g.recipes] });
   }
   for (const p of pantry.values()) items.push({ key: p.key, n: p.n, r: 'pl', qty: '', cost: 0, recipes: [] });
   for (const x of state.extras?.[monday] || []) items.push({ key: 'e:' + x.id, n: x.n, r: 'au', qty: '', cost: 0, extra: x.id });
@@ -349,7 +384,7 @@ function viewList() {
     return `<h3>${label}</h3><div class="card">${its.map((i) => `
       <label class="li ${checked[i.key] ? 'done' : ''}">
         <input type="checkbox" data-check="${esc(i.key)}" ${checked[i.key] ? 'checked' : ''}>
-        <span class="name">${esc(i.n)}${i.recipes?.length ? `<br><span class="muted">${esc(i.recipes.join(' · '))}</span>` : ''}</span>
+        <span class="name">${esc(i.n)}${repTag(i.key)}${i.swapped ? ' <span class="muted">❄️ hors saison</span>' : ''}${i.recipes?.length ? `<br><span class="muted">${esc(i.recipes.join(' · '))}</span>` : ''}</span>
         <span class="q">${i.qty}</span>
         ${i.extra ? `<button class="del" data-delextra="${esc(i.extra)}" aria-label="Supprimer">×</button>` : ''}
       </label>`).join('')}</div>`;
@@ -361,7 +396,12 @@ function viewList() {
     <button data-act="nextweek">›</button>
   </div>
   ${n ? `<div class="card"><div class="total"><span>Total estimé</span><span>≈ ${euro(total)}</span></div>
-    <div class="muted">Prix indicatifs des marques distributeur Leclerc. On arrondit au conditionnement supérieur, donc il te restera un peu de produit.</div></div>` : '<p class="muted">Aucun repas planifié cette semaine. Ajoute des recettes dans le planning.</p>'}
+    <div class="muted">Prix indicatifs Marque Repère${Object.keys(state.prices || {}).length ? `, dont <b>${Object.keys(state.prices).length} prix réels</b> appris de tes tickets` : ''}. Arrondi au conditionnement supérieur.</div></div>` : '<p class="muted">Aucun repas planifié cette semaine. Ajoute des recettes dans le planning.</p>'}
+  <div class="card" style="margin-top:10px"><b>📷 Ticket de caisse</b>
+    <div class="muted" style="margin:4px 0 8px">Photographie ton ticket Leclerc : Popote apprend les vrais prix et repère les produits Marque Repère.</div>
+    <label class="btn secondary block" style="text-align:center">📷 Scanner un ticket<input type="file" accept="image/*" id="receiptInput" hidden></label>
+    ${(state.receipts || []).length ? `<div class="muted" style="margin-top:6px">Derniers tickets : ${state.receipts.slice(-3).reverse().map((x) => `${esc(x.date || '')} ${euro(x.total || 0)}`).join(' · ')}</div>` : ''}
+  </div>
   <div class="row" style="margin:10px 0"><input class="search grow" id="extraInput" placeholder="Ajouter un article (couches, fruits, goûters…)"><button class="btn small" data-act="addextra">Ajouter</button></div>
   ${groups}
   <div class="actions"><button class="btn secondary" data-act="sharelist">📤 Partager / copier la liste</button><button class="btn ghost" data-act="uncheckall">↺ Tout décocher</button></div>`;
@@ -379,6 +419,27 @@ function listText(monday) {
   return out;
 }
 
+// ---------- Configuration ----------
+function parseSetup(text) {
+  const t = String(text || '').trim();
+  const m = t.match(/#setup=([A-Za-z0-9+/=_-]+)/) || t.match(/^([A-Za-z0-9+/=]{40,})$/);
+  if (!m) return null;
+  try { const c = JSON.parse(decodeURIComponent(escape(atob(m[1])))); return c.url && c.code ? c : null; } catch { return null; }
+}
+async function applySetup(text) {
+  const c = parseSetup(text);
+  if (!c) { toast('Lien d’installation non reconnu', 4000); return; }
+  cfg = c; LS.set('popote_cfg', cfg); toast('✅ Popote configurée !'); render(); await flush();
+}
+function onboardingCard() {
+  return `<div class="card" style="border-color:var(--orange);margin-bottom:10px">
+    <b>👋 Dernière étape : connecter Popote</b>
+    <div class="muted" style="margin:4px 0 8px">Copie le <b>lien d’installation</b> (reçu par message), puis touche le bouton. Sur iPhone, l’app de l’écran d’accueil ne voit pas ce que Safari a mémorisé : il faut le faire une fois ici.</div>
+    <button class="btn orange block" data-act="pastesetup">📋 Coller le lien d’installation</button>
+    <input class="search" id="setupInput" placeholder="…ou colle-le ici" style="margin-top:8px">
+  </div>`;
+}
+
 // ---------- Réglages ----------
 function viewSettings() {
   const s = settings();
@@ -388,9 +449,16 @@ function viewSettings() {
   <div class="card">
     <label class="field"><span>URL du script Google (Apps Script)</span><input id="cfgUrl" value="${esc(cfg.url)}" placeholder="https://script.google.com/macros/s/…/exec"></label>
     <label class="field"><span>Code du foyer</span><input id="cfgCode" value="${esc(cfg.code)}" placeholder="donné par la fonction setup()"></label>
-    <div class="row"><button class="btn grow" data-act="savecfg">Enregistrer & tester</button></div>
+    <div class="row"><button class="btn grow" data-act="savecfg">Enregistrer & tester</button><button class="btn secondary" data-act="pastesetup">📋 Coller un lien</button></div>
     ${setupLink ? `<p class="muted" style="margin-top:12px">📲 <b>Pour le 2ᵉ téléphone</b> : envoie ce lien. Il configure tout automatiquement.</p>
       <button class="btn secondary block" data-act="sharesetup" data-link="${esc(setupLink)}">Partager le lien d’installation</button>` : ''}
+  </div>
+
+  <h2>🔑 Intelligence artificielle</h2>
+  <div class="card">
+    <div class="muted">Nécessaire pour : créer des recettes ✨, importer des fiches HelloFresh 📥, scanner les tickets 🧾. Clé à créer sur console.anthropic.com (rubrique API Keys). Elle est enregistrée dans ton script Google, jamais sur le téléphone.</div>
+    <label class="field"><span>Clé API Anthropic (sk-ant-…)</span><input id="aiKey" type="password" autocomplete="off" placeholder="${ui.aiOk ? '✅ clé déjà enregistrée' : 'sk-ant-…'}"></label>
+    <button class="btn block" data-act="savekey">Enregistrer la clé</button>
   </div>
 
   <h2>👨‍👩‍👧‍👦 Foyer & portions</h2>
@@ -409,6 +477,7 @@ function viewSettings() {
     <label class="field"><span>Heure du dîner (agenda)</span><input id="setDinner" type="time" value="${s.dinnerTime}"></label>
     <label class="field"><span>Heure du midi (agenda)</span><input id="setLunch" type="time" value="${s.lunchTime}"></label>
     <label class="field"><span>Nombre de dîners remplis par 🪄</span><input id="setAuto" type="number" min="1" max="7" value="${s.autoDinners}"></label>
+    <label class="field" style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="setWeLunch" ${s.weekendLunch ? 'checked' : ''} style="width:auto"> <span style="margin:0">🪄 remplit aussi les midis du samedi et du dimanche (plats mijotés / antillais, toute la famille)</span></label>
     <label class="field"><span>Prix HelloFresh de référence (€ / semaine)</span><input id="setHfPrice" type="number" value="${s.hfPrice}"></label>
     <label class="field"><span>… pour combien de repas</span><input id="setHfMeals" type="number" value="${s.hfMeals}"></label>
     <button class="btn block" data-act="savesettings">Enregistrer les réglages du foyer</button>
@@ -428,24 +497,24 @@ function closeSheet() { $('#sheet').classList.add('hidden'); $('#sheetBody').inn
 
 function openRecipe(id, slotKey) {
   const r = getRecipe(id); if (!r) return;
-  const slot = slotKey ? slotKey.split('|')[1] : 'd';
-  const f = factorFor(slot);
-  const lines = recipeIngredientLines(r, f);
+  const [sdate, slot] = slotKey ? slotKey.split('|') : [null, 'd'];
+  const f = factorFor(slot, sdate);
+  const lines = recipeIngredientLines(r, f, sdate);
   const cat = CATS[r.c] || {};
   openSheet(`
     <div class="hero">${esc(r.e)}</div>
     <h1>${esc(r.t)}</h1>
-    <div class="muted">⏱ ${r.m} min · ${cat.e || ''} ${cat.n || ''}${r.ai ? ' · ✨ IA' : ''} · pour <b>${f.toLocaleString('fr-FR')} portions</b> (${slot === 'l' ? 'midi' : 'dîner'})</div>
+    <div class="muted">⏱ ${fmtMin(r.m)} · ${cat.e || ''} ${cat.n || ''}${r.ant ? ' · 🌴 Antillais' : ''}${r.imp ? ' · 📥 Importée' : r.ai ? ' · ✨ IA' : ''}${seasonInfo(r).badge ? ' · 🌱 de saison' : ''} · pour <b>${f.toLocaleString('fr-FR')} portions</b> (${slot === 'l' ? 'midi' : 'dîner'})</div>
     ${r.tip ? `<div class="tip">💡 ${esc(r.tip)}</div>` : ''}
     <h3>Ingrédients</h3>
-    <ul class="ing">${lines.map((l) => `<li><span>${esc(l.name)}</span><b>${esc(l.qty)}</b></li>`).join('')}</ul>
+    <ul class="ing">${lines.map((l) => `<li><span>${esc(l.name)}${repTag(l.key)}${l.note ? `<br><span class="muted">${esc(l.note)}</span>` : ''}</span><b>${esc(l.qty)}</b></li>`).join('')}</ul>
     <h3>Préparation</h3>
     <ol>${(r.s || []).map((x) => `<li>${esc(x)}</li>`).join('')}</ol>
     <div class="actions">
       <button class="btn secondary" data-act="fav" data-id="${esc(r.id)}">${state.favs[r.id] ? '★ Favori' : '☆ Ajouter aux favoris'}</button>
       ${slotKey ? `<button class="btn ghost" data-act="unslot" data-slot="${esc(slotKey)}">Retirer du planning</button>`
                 : `<button class="btn" data-act="addto" data-id="${esc(r.id)}">📅 Planifier</button>`}
-      ${r.ai ? `<button class="btn ghost full" data-act="delai" data-id="${esc(r.id)}">Supprimer cette recette IA</button>` : ''}
+      ${r.ai ? `<button class="btn ghost full" data-act="delai" data-id="${esc(r.id)}">Supprimer cette recette</button>` : ''}
     </div>`);
 }
 
@@ -460,10 +529,12 @@ function openDayPicker(id) {
 
 function openRecipePicker(slotKey) {
   const [d, slot] = slotKey.split('|');
-  const sugg = suggestions(ui.week, 40);
+  const we = isWeekend(d);
+  const rank = (r) => slot === 'l' && we ? (r.long || r.ant ? 0 : 1) : slot === 'l' ? (r.ant && !r.long ? 0 : r.long ? 2 : 1) : (r.long ? 2 : 0);
+  const sugg = suggestions(ui.week, 80).sort((a, b) => rank(a) - rank(b));
   openSheet(`<h1>${slot === 'd' ? 'Dîner' : 'Midi'} du ${fmtDate(d, { weekday: 'long', day: 'numeric', month: 'long' })}</h1>
     <input class="search" id="pickSearch" placeholder="🔍 Rechercher" style="margin:8px 0">
-    <div id="pickList">${sugg.map((r) => `<button class="pick" data-place="${slotKey}" data-id="${esc(r.id)}"><span class="em">${esc(r.e)}</span><span class="grow">${esc(r.t)}<br><span class="muted">⏱ ${r.m} min · ${(CATS[r.c] || {}).e || ''}</span></span></button>`).join('')}</div>`);
+    <div id="pickList">${sugg.map((r) => `<button class="pick" data-place="${slotKey}" data-id="${esc(r.id)}"><span class="em">${esc(r.e)}</span><span class="grow">${esc(r.t)}<br><span class="muted">⏱ ${fmtMin(r.m)} · ${(CATS[r.c] || {}).e || ''}${r.ant ? ' 🌴' : ''}</span></span></button>`).join('')}</div>`);
 }
 
 // ---------- Actions ----------
@@ -477,7 +548,6 @@ function autofill() {
   const days = weekDays(ui.week);
   const filled = days.filter((d) => state.plan[d]?.d).length;
   let need = Math.max(0, s.autoDinners - filled);
-  if (!need) { toast('Déjà ' + filled + ' dîners planifiés 👍'); return; }
   const bal = balance(ui.week).count;
   const cats = [];
   for (let i = bal.poisson; i < 2; i++) cats.push('poisson');
@@ -491,7 +561,7 @@ function autofill() {
   const emptyDays = days.filter((d) => !state.plan[d]?.d);
   for (const c of chosenCats) {
     const day = emptyDays.shift(); if (!day) break;
-    const pool = allRecipes().filter((r) => r.c === c && !used.has(r.id));
+    const pool = allRecipes().filter((r) => r.c === c && !used.has(r.id) && r.m <= 30 && seasonInfo(r, monthOf(day)).off === 0);
     const fresh = pool.filter((r) => !recent.has(r.id));
     const cand = (fresh.length ? fresh : pool);
     const weighted = cand.flatMap((r) => state.favs[r.id] ? [r, r] : [r]);
@@ -500,14 +570,24 @@ function autofill() {
     used.add(r.id);
     commit({ t: 'slot', date: day, slot: 'd', id: r.id });
   }
+  if (s.weekendLunch) {
+    days.slice(5).forEach((day, i) => {
+      if (state.plan[day]?.l) return;
+      const pool = allRecipes().filter((r) => r.long && !used.has(r.id) && (i === 0 ? r.ant : true));
+      const fresh = pool.filter((r) => !recent.has(r.id));
+      const cand = fresh.length ? fresh : pool;
+      const r = cand[Math.floor(Math.random() * cand.length)];
+      if (r) { used.add(r.id); commit({ t: 'slot', date: day, slot: 'l', id: r.id }); }
+    });
+  }
   toast('🪄 Semaine proposée. Ajuste par glisser-déposer');
 }
 
-function eventDescription(r, slot) {
-  const f = factorFor(slot);
-  const lines = recipeIngredientLines(r, f);
+function eventDescription(r, slot, date) {
+  const f = factorFor(slot, date);
+  const lines = recipeIngredientLines(r, f, date);
   return `${r.e} ${r.t}\n⏱ ${r.m} min · ${f.toLocaleString('fr-FR')} portions\n\n` +
-    `INGRÉDIENTS\n${lines.map((l) => `• ${l.name}${l.qty ? ' : ' + l.qty : ''}`).join('\n')}\n\n` +
+    `INGRÉDIENTS\n${lines.map((l) => `• ${l.name}${l.qty ? ' : ' + l.qty : ''}${l.note ? ' (' + l.note + ')' : ''}`).join('\n')}\n\n` +
     `PRÉPARATION\n${(r.s || []).map((x, i) => `${i + 1}. ${x}`).join('\n')}` +
     (r.tip ? `\n\n💡 ${r.tip}` : '') + `\n\n🍲 Popote : ${location.origin}${location.pathname}`;
 }
@@ -521,8 +601,8 @@ async function validateWeek() {
     key: `${date}|${slot}`,
     title: `${r.e} ${slot === 'd' ? 'Dîner' : 'Midi'} : ${r.t}`,
     start: `${date}T${slot === 'd' ? s.dinnerTime : s.lunchTime}`,
-    minutes: Math.max(30, r.m),
-    description: eventDescription(r, slot),
+    minutes: Math.min(240, Math.max(30, r.m)),
+    description: eventDescription(r, slot, date),
   }));
   const btn = $('[data-act="validate"]'); if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> Envoi…'; }
   try {
@@ -533,13 +613,57 @@ async function validateWeek() {
   } catch (e) { toast('❌ ' + e.message, 5000); render(); }
 }
 
+function catalogText() {
+  return Object.entries(CATALOG).map(([k, c]) => `${k}=${c.n}${c.pl ? ' (placard)' : ` [${c.u}, ${c.r}, pk ${c.pk}, ${c.pp}€${isRep(k) ? ', Marque Repère' : ''}${c.s ? ', saison ' + c.s.join('/') : ''}]`}`).join('\n');
+}
+
+// Image -> JPEG réduit (base64) ; PDF tel quel
+async function fileToPart(file) {
+  const b64 = (blob) => new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(String(fr.result).split(',')[1]); fr.onerror = rej; fr.readAsDataURL(blob); });
+  if (file.type === 'application/pdf') return { kind: 'pdf', media: 'application/pdf', data: await b64(file) };
+  const img = await createImageBitmap(file);
+  const k = Math.min(1, 1800 / Math.max(img.width, img.height));
+  const c = document.createElement('canvas'); c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+  c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+  const blob = await new Promise((res) => c.toBlob(res, 'image/jpeg', 0.85));
+  return { kind: 'image', media: 'image/jpeg', data: await b64(blob) };
+}
+
+function busy(msg) { openSheet(`<div style="text-align:center;padding:30px 0"><div class="spinner" style="width:28px;height:28px"></div><p>${esc(msg)}</p></div>`); }
+
+async function importRecipe(files, text) {
+  if (!cfg.url) { toast('Configure d’abord la synchronisation ⚙️'); return; }
+  busy('Lecture de la recette… (≈ 30 à 60 s)');
+  try {
+    const parts = [];
+    for (const f of files || []) parts.push(await fileToPart(f));
+    const j = await api('import', { parts, text: text || '', catalog: catalogText() });
+    adoptServer(j.state); closeSheet();
+    ui.tab = 'recipes'; ui.filter = 'ai'; render();
+    toast(`📥 ${j.added} recette(s) importée(s)`);
+  } catch (e) { closeSheet(); toast('❌ ' + e.message, 6000); }
+}
+
+async function scanReceipt(file) {
+  if (!cfg.url) { toast('Configure d’abord la synchronisation ⚙️'); return; }
+  busy('Lecture du ticket… (≈ 30 à 60 s)');
+  try {
+    const part = await fileToPart(file);
+    const j = await api('receipt', { parts: [part], catalog: catalogText() });
+    adoptServer(j.state);
+    openSheet(`<h1>🧾 Ticket du ${esc(j.date || '?')}</h1>
+      <div class="muted">Total ${euro(j.total || 0)} · ${j.lines.length} lignes · <b>${j.matched}</b> prix appris</div>
+      <ul class="ing">${j.lines.map((l) => `<li><span>${esc(l.label)}${l.k && CATALOG[l.k] ? `<br><span class="muted">→ ${esc(CATALOG[l.k].n)}${l.repere ? ' · Repère' : ''}</span>` : ''}</span><b>${euro(l.total || 0)}</b></li>`).join('')}</ul>`);
+  } catch (e) { closeSheet(); toast('❌ ' + e.message, 6000); }
+}
+
 async function generateAI() {
   if (!cfg.url) { toast('Configure d’abord la synchronisation dans Réglages ⚙️'); return; }
   const prompt = $('#aiPrompt')?.value.trim() || '';
   const btn = $('#genBtn'); btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> L’IA cuisine… (≈ 30 s)';
   try {
-    const catalog = Object.entries(CATALOG).map(([k, c]) => `${k}=${c.n}${c.pl ? ' (placard)' : ` [${c.u}, ${c.r}, pk ${c.pk}, ${c.pp}€]`}`).join('\n');
-    const j = await api('generate', { prompt, count: 3, avoid: allRecipes().map((r) => r.t), catalog });
+    const catalog = catalogText();
+    const j = await api('generate', { prompt, mode: ui.aiMode || 'soir', month: new Date().getMonth() + 1, count: 3, avoid: allRecipes().map((r) => r.t), catalog });
     adoptServer(j.state);
     ui.filter = 'ai'; render();
     toast(`✨ ${j.added} nouvelle(s) recette(s) ajoutée(s)`);
@@ -570,6 +694,8 @@ document.addEventListener('click', async (e) => {
   const place = t.closest('[data-place]');
   if (place) { placeRecipe(place.dataset.place, place.dataset.id); closeSheet(); toast('Ajouté au planning ✔'); return; }
 
+  const aim = t.closest('[data-aimode]');
+  if (aim) { ui.aiPrompt = $('#aiPrompt')?.value || ''; ui.aiMode = aim.dataset.aimode; render(); return; }
   const filter = t.closest('[data-filter]');
   if (filter) { ui.filter = filter.dataset.filter; render(); return; }
 
@@ -592,7 +718,7 @@ document.addEventListener('click', async (e) => {
         if (confirm('Vider tous les repas de cette semaine ?')) weekPlanned(ui.week).forEach((x) => commit({ t: 'slot', date: x.date, slot: x.slot, id: null }));
         return;
       case 'validate': validateWeek(); return;
-      case 'generate': generateAI(); return;
+      case 'generate': ui.aiPrompt = $('#aiPrompt')?.value || ''; generateAI(); return;
       case 'fav': { const id = el.dataset.id; commit({ t: 'fav', id, v: !state.favs[id] }); openRecipe(id); return; }
       case 'addto': openDayPicker(el.dataset.id); return;
       case 'unslot': { const [date, slot] = el.dataset.slot.split('|'); commit({ t: 'slot', date, slot, id: null }); closeSheet(); return; }
@@ -607,17 +733,29 @@ document.addEventListener('click', async (e) => {
       case 'uncheckall': Object.keys(state.checked?.[ui.week] || {}).forEach((key) => commit({ t: 'check', week: ui.week, key, v: false })); return;
       case 'savecfg': {
         cfg = { url: $('#cfgUrl').value.trim(), code: $('#cfgCode').value.trim() }; LS.set('popote_cfg', cfg);
-        try { const j = await api('ping'); toast(`✅ Connecté (agenda de ${j.owner})${j.ai ? ' · IA active' : ' · IA non configurée'}`, 4000); await flush(); }
+        try { const j = await api('ping'); ui.aiOk = j.ai; toast(`✅ Connecté (agenda de ${j.owner})${j.ai ? ' · IA active' : ' · IA non configurée'}`, 4000); await flush(); }
         catch (err) { toast('❌ ' + err.message, 5000); }
         render(); return;
       }
       case 'sharesetup': shareText(el.dataset.link, 'Installer Popote'); return;
+      case 'pastesetup': {
+        const typed = $('#setupInput')?.value;
+        if (typed) { applySetup(typed); return; }
+        try { applySetup(await navigator.clipboard.readText()); } catch { toast('Colle le lien dans le champ en dessous', 4000); }
+        return;
+      }
+      case 'savekey': {
+        const key = $('#aiKey').value.trim(); if (!key) return;
+        try { await api('setkey', { key }); ui.aiOk = true; toast('✅ Clé IA enregistrée dans ton script Google'); render(); } catch (err) { toast('❌ ' + err.message, 5000); }
+        return;
+      }
+      case 'importtext': { const t = $('#importText').value.trim(); if (t) importRecipe([], t); return; }
       case 'addmember': { const s = settings(); commit({ t: 'settings', v: { ...s, members: [...readMembersForm(), { n: 'Nouvelle personne', c: 1, lunch: false }] } }); return; }
       case 'delmember': { const s = settings(); const m = readMembersForm(); m.pop(); commit({ t: 'settings', v: { ...s, members: m } }); return; }
       case 'savesettings': {
         const s = settings();
         commit({ t: 'settings', v: { ...s, members: readMembersForm(), dinnerTime: $('#setDinner').value || '19:30', lunchTime: $('#setLunch').value || '11:00',
-          autoDinners: Math.min(7, Math.max(1, +$('#setAuto').value || 5)), hfPrice: +$('#setHfPrice').value || 100, hfMeals: +$('#setHfMeals').value || 5 } });
+          autoDinners: Math.min(7, Math.max(1, +$('#setAuto').value || 5)), weekendLunch: $('#setWeLunch').checked, hfPrice: +$('#setHfPrice').value || 100, hfMeals: +$('#setHfMeals').value || 5 } });
         toast('Réglages enregistrés ✔'); return;
       }
     }
@@ -631,6 +769,8 @@ document.addEventListener('click', async (e) => {
 });
 
 document.addEventListener('change', (e) => {
+  if (e.target.id === 'receiptInput' && e.target.files[0]) { scanReceipt(e.target.files[0]); e.target.value = ''; return; }
+  if (e.target.id === 'importInput' && e.target.files.length) { importRecipe([...e.target.files]); e.target.value = ''; return; }
   const c = e.target.closest('[data-check]');
   if (c) commit({ t: 'check', week: ui.week, key: c.dataset.check, v: c.checked });
 });
@@ -648,6 +788,7 @@ document.addEventListener('input', (e) => {
   }
 });
 document.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.id === 'extraInput') $('[data-act="addextra"]').click(); });
+document.addEventListener('paste', (e) => { if (e.target.id === 'setupInput') setTimeout(() => applySetup(e.target.value), 50); });
 
 // ---------- Glisser-déposer (souris + tactile) ----------
 let drag = null, suppressClick = false;

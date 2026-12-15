@@ -274,3 +274,105 @@ const RECIPES = [
     i: [['poulet', 110], ['semoule', 70], ['pois_chiches', 50], ['carotte', 80], ['courgette', 100], ['tomates_conc', 80], ['ras'], ['bouillon'], ['huile']],
     s: ['Dorer le poulet en morceaux 5 min avec 1 c.à.c de ras el hanout.', 'Ajouter carottes en rondelles, courgettes, pois chiches, tomates, ½ L d’eau + bouillon. Mijoter 18 min.', 'Préparer la semoule.'] },
 ];
+
+// =====================================================================
+// v1.1 : saisons, surgelés de remplacement, Marque Repère, recettes antillaises & week-end
+// =====================================================================
+
+// Nouveaux produits
+Object.assign(CATALOG, {
+  courgette_s: { n: 'Courgettes en rondelles surgelées', r: 'su', u: 'g', pk: 1000, pp: 2.4, pn: 'sachet 1 kg' },
+  poivron_s: { n: 'Poivrons en lanières surgelés', r: 'su', u: 'g', pk: 750, pp: 2.6, pn: 'sachet 750 g' },
+  cive: { n: 'Oignons nouveaux (cives)', r: 'fl', u: 'pc', pk: 1, pp: 1.3, pn: 'botte' },
+  piment: { n: 'Piment (à part, pour les adultes)', r: 'fl', u: 'pc', pk: 1, pp: 0.6, v: 1 },
+  accras: { n: 'Accras de morue', r: 'su', u: 'pc', pk: 20, pp: 5.2, pn: 'boîte de 20' },
+  chou: { n: 'Chou vert', r: 'fl', u: 'pc', pk: 1, pp: 1.9, v: 1 },
+  navet: { n: 'Navets', r: 'fl', u: 'g', pk: 1000, pp: 2.2, v: 1 },
+  boeuf_braiser: { n: 'Bœuf à braiser (bourguignon)', r: 'vi', u: 'g', pk: 1000, pp: 12.9, pn: 'barquette ~1 kg' },
+  poulet_entier: { n: 'Poulet entier (~1,5 kg)', r: 'vi', u: 'pc', pk: 1, pp: 9.5 },
+  saucisse_fumee: { n: 'Saucisses fumées (Montbéliard / Morteau)', r: 'ch', u: 'g', pk: 400, pp: 5.5, pn: 'lot ~400 g' },
+  poitrine_fumee: { n: 'Poitrine fumée (morceau)', r: 'ch', u: 'g', pk: 250, pp: 3.2, pn: 'morceau 250 g' },
+  lasagnes: { n: 'Feuilles de lasagnes', r: 'ep', u: 'g', pk: 500, pp: 1.3, pn: 'boîte 500 g' },
+  vin_rouge: { n: 'Vin rouge (cuisine)', r: 'au', u: 'ml', pk: 750, pp: 3.5, pn: 'bouteille 75 cl' },
+  colombo: { n: 'Poudre à colombo', r: 'pl', pl: 1 },
+  thym: { n: 'Thym', r: 'pl', pl: 1 },
+  laurier: { n: 'Laurier', r: 'pl', pl: 1 },
+});
+
+// Mois de saison en France pour les produits frais (1 = janvier)
+const SEASON = {
+  courgette: [6, 7, 8, 9], tomate: [7, 8, 9], tomate_cerise: [6, 7, 8, 9], poivron: [7, 8, 9, 10],
+  brocoli: [6, 7, 8, 9, 10, 11], concombre: [5, 6, 7, 8, 9], poireau: [9, 10, 11, 12, 1, 2, 3, 4],
+  butternut: [9, 10, 11, 12, 1, 2], chou: [10, 11, 12, 1, 2, 3], navet: [10, 11, 12, 1, 2, 3],
+  patate_douce: [9, 10, 11, 12, 1, 2, 3], avocat: [11, 12, 1, 2, 3, 4], citron: [11, 12, 1, 2, 3, 4],
+};
+Object.entries(SEASON).forEach(([k, m]) => { CATALOG[k].s = m; });
+
+// Hors saison : remplacé automatiquement par le surgelé [clé, quantité surgelée pour 1 unité fraîche]
+const FROZEN_SWAP = { courgette: ['courgette_s', 1], poivron: ['poivron_s', 150], brocoli: ['brocoli_s', 1] };
+Object.entries(FROZEN_SWAP).forEach(([k, v]) => { CATALOG[k].fz = v; });
+
+// Produits dont on est sûr qu'ils existent en Marque Repère (complété par les tickets scannés)
+['pates', 'spaghetti', 'riz', 'semoule', 'lasagnes', 'tomates_conc', 'coulis', 'pois_chiches', 'haricots_rouges', 'mais', 'thon',
+  'creme', 'lait', 'beurre', 'fromage_rape', 'mozzarella', 'fromage_blanc', 'epinards', 'haricots_verts', 'petits_pois', 'frites',
+  'poisson_pane', 'lardons', 'jambon', 'pate_feuilletee'].forEach((k) => { CATALOG[k].rep = 1; });
+
+// ant: antillais · mid: idéal pour un midi rapide · les recettes > 30 min sont réservées au week-end
+RECIPES.push(
+  // --- Antillais du week-end (longs) ---
+  { id: 'a01', t: 'Colombo de poulet, riz & haricots rouges', e: '🍛', m: 75, c: 'volaille', ant: 1,
+    i: [['cuisse', 180], ['pdt', 120], ['courgette', 100], ['oignon', 0.25], ['ail', 1], ['cive', 0.15], ['citron', 0.25], ['riz', 70], ['haricots_rouges', 50], ['piment', 0.1], ['colombo'], ['thym'], ['huile']],
+    s: ['Mariner le poulet 15 min avec citron, ail écrasé, 1 c.à.s de colombo, sel.', 'Dorer le poulet dans une cocotte, ajouter oignon et cives émincés, puis 1 c.à.s de colombo.', 'Ajouter pommes de terre et courgettes en morceaux, thym, couvrir d’eau à mi-hauteur. Mijoter 45 min à couvert.', 'Cuire le riz, réchauffer les haricots rouges, mélanger (riz aux pois).', 'Servir avec un filet de citron ; piment entier à part pour les adultes.'],
+    tip: 'Le colombo n’est pas piquant : parfait pour les enfants. Le piment reste entier dans le plat des adultes.' },
+  { id: 'a02', t: 'Colombo de porc à la patate douce', e: '🍠', m: 90, c: 'porc', ant: 1,
+    i: [['porc', 170], ['patate_douce', 150], ['carotte', 80], ['oignon', 0.25], ['ail', 1], ['cive', 0.15], ['riz', 70], ['citron', 0.25], ['colombo'], ['thym'], ['huile']],
+    s: ['Couper le porc en gros cubes, le mariner avec citron, ail et colombo (15 min ou la veille).', 'Le saisir en cocotte, ajouter oignon, cives, puis carottes et patate douce en morceaux.', 'Couvrir d’eau à mi-hauteur, thym, mijoter 1 h à couvert.', 'Servir avec le riz.'] },
+  { id: 'a03', t: 'Fricassée de crevettes & riz créole', e: '🦐', m: 40, c: 'poisson', ant: 1,
+    i: [['crevettes', 120], ['tomate', 100], ['oignon', 0.25], ['ail', 1], ['cive', 0.15], ['citron', 0.25], ['riz', 70], ['persil', 0.1], ['piment', 0.1], ['thym'], ['huile']],
+    s: ['Préparer une sauce : oignon, cives et ail revenus, tomates en dés, thym, 15 min à feu doux.', 'Ajouter les crevettes, citron et persil, 5 min.', 'Servir avec le riz.'] },
+  { id: 'a04', t: 'Court-bouillon de poisson & riz', e: '🐟', m: 45, c: 'poisson', ant: 1,
+    i: [['cabillaud', 150], ['tomates_conc', 100], ['oignon', 0.25], ['ail', 1], ['cive', 0.15], ['citron', 0.5], ['riz', 70], ['persil', 0.1], ['piment', 0.1], ['thym'], ['laurier'], ['huile']],
+    s: ['Mariner le poisson 20 min dans le jus de citron, ail, sel.', 'Faire revenir oignon et cives, ajouter tomates, thym, laurier et un verre d’eau, mijoter 10 min.', 'Déposer le poisson dans la sauce, couvrir 10 min à feu doux.', 'Servir avec le riz et du persil.'] },
+  { id: 'a05', t: 'Dombrés aux haricots rouges & lardons', e: '🥟', m: 60, c: 'porc', ant: 1,
+    i: [['haricots_rouges', 100], ['lardons', 50], ['tomates_conc', 60], ['oignon', 0.25], ['cive', 0.15], ['ail', 1], ['farine'], ['thym'], ['huile']],
+    s: ['Pétrir 70 g de farine par personne avec un peu d’eau et de sel, façonner de petites boules allongées (dombrés).', 'Faire revenir lardons, oignon, cives et ail, ajouter tomates, haricots et leur jus, thym et 50 cl d’eau.', 'Plonger les dombrés dans la sauce frémissante, cuire 25 min à couvert.'],
+    tip: 'Les enfants adorent façonner les dombrés.' },
+  { id: 'a06', t: 'Poulet « boucané » au four & riz aux pois rouges', e: '🍗', m: 80, c: 'volaille', ant: 1,
+    i: [['cuisse', 200], ['citron', 0.5], ['ail', 1], ['cive', 0.15], ['riz', 70], ['haricots_rouges', 60], ['salade', 0.2], ['paprika'], ['thym'], ['huile']],
+    s: ['Mariner le poulet (citron, ail, cives, paprika fumé, thym, huile) au moins 20 min.', 'Cuire au four à 200 °C pendant 45-50 min en arrosant.', 'Cuire le riz, ajouter les haricots rouges avec un peu de leur jus et du thym.', 'Servir avec la salade.'] },
+  // --- Antillais rapides pour le midi ---
+  { id: 'a10', t: 'Accras de morue, riz & salade créole', e: '🧆', m: 20, c: 'poisson', ant: 1, mid: 1,
+    i: [['accras', 5], ['riz', 50], ['tomate', 80], ['concombre', 0.2], ['citron', 0.25], ['cive', 0.1], ['huile']],
+    s: ['Cuire le riz.', 'Cuire les accras au four selon le paquet (12-15 min).', 'Salade : tomates et concombre en dés, cives, citron, huile, sel.'] },
+  { id: 'a11', t: 'Poulet coco-colombo express & riz', e: '🥥', m: 25, c: 'volaille', ant: 1, mid: 1,
+    i: [['poulet', 110], ['lait_coco', 70], ['courgette', 100], ['oignon', 0.25], ['riz', 70], ['colombo'], ['huile']],
+    s: ['Lancer le riz.', 'Dorer le poulet en dés avec l’oignon et 1 c.à.c de colombo.', 'Ajouter courgettes et lait de coco, mijoter 12 min.'] },
+  { id: 'a12', t: 'Riz créole aux saucisses & haricots rouges', e: '🌭', m: 25, c: 'porc', ant: 1, mid: 1,
+    i: [['saucisses', 100], ['haricots_rouges', 60], ['riz', 60], ['tomates_conc', 80], ['oignon', 0.25], ['cive', 0.1], ['thym'], ['huile']],
+    s: ['Lancer le riz.', 'Couper les saucisses en rondelles, les dorer avec oignon et cives.', 'Ajouter tomates, haricots rouges et thym, mijoter 10 min. Mélanger au riz.'] },
+  { id: 'a13', t: 'Poisson sauce chien & patate douce', e: '🐠', m: 25, c: 'poisson', ant: 1, mid: 1,
+    i: [['cabillaud', 130], ['patate_douce', 180], ['oignon', 0.2], ['cive', 0.15], ['persil', 0.15], ['ail', 1], ['citron', 0.5], ['piment', 0.1], ['huile']],
+    s: ['Cuire la patate douce en cubes 15 min à l’eau.', 'Sauce chien : cives, oignon, ail et persil hachés fin, jus de citron, huile, sel, un peu d’eau chaude (piment à part).', 'Cuire le poisson à la poêle 3 min par face, napper de sauce.'] },
+  { id: 'a14', t: 'Salade créole avocat, crevettes & riz', e: '🥑', m: 15, c: 'poisson', ant: 1, mid: 1,
+    i: [['crevettes', 80], ['avocat', 0.5], ['riz', 50], ['tomate', 80], ['mais', 40], ['citron', 0.25], ['cive', 0.1], ['huile']],
+    s: ['Cuire le riz et le refroidir sous l’eau froide.', 'Mélanger crevettes, avocat et tomates en dés, maïs, cives.', 'Assaisonner citron, huile, sel ; ajouter le riz.'] },
+  // --- Week-end : plats longs classiques ---
+  { id: 'w01', t: 'Bœuf bourguignon & pommes de terre', e: '🍷', m: 180, c: 'boeuf',
+    i: [['boeuf_braiser', 180], ['carotte', 100], ['champignons', 60], ['lardons', 25], ['oignon', 0.25], ['vin_rouge', 100], ['pdt', 180], ['farine'], ['thym'], ['laurier'], ['huile']],
+    s: ['Dorer la viande en morceaux, puis lardons et oignon.', 'Saupoudrer de farine, mouiller avec le vin et autant d’eau, thym, laurier.', 'Ajouter les carottes, mijoter 2 h 30 à feu doux. Ajouter les champignons 20 min avant la fin.', 'Servir avec des pommes de terre vapeur.'],
+    tip: 'L’alcool s’évapore à la cuisson. Encore meilleur réchauffé : en faire pour 2 repas.' },
+  { id: 'w02', t: 'Hachis parmentier maison', e: '🥧', m: 60, c: 'boeuf',
+    i: [['steak_hache', 110], ['pdt', 250], ['carotte', 50], ['oignon', 0.25], ['lait', 60], ['beurre', 10], ['fromage_rape', 20], ['salade', 0.2]],
+    s: ['Cuire les pommes de terre 20 min, écraser en purée avec lait et beurre.', 'Faire revenir oignon, carotte râpée et viande 10 min.', 'Dans un plat : viande, purée, fromage. Four 200 °C 20 min.'] },
+  { id: 'w03', t: 'Poulet rôti du dimanche & pommes de terre', e: '🐓', m: 100, c: 'volaille',
+    i: [['poulet_entier', 0.25], ['pdt', 220], ['haricots_verts', 150], ['ail', 1], ['beurre', 10], ['thym'], ['huile']],
+    s: ['Four à 200 °C. Frotter le poulet de beurre, sel, thym, ail dans la cavité.', 'Rôtir 1 h 20 en arrosant, les pommes de terre en quartiers autour dès 50 min avant la fin.', 'Cuire les haricots verts 10 min.'] },
+  { id: 'w04', t: 'Lasagnes à la bolognaise', e: '🫕', m: 75, c: 'boeuf',
+    i: [['steak_hache', 100], ['lasagnes', 70], ['coulis', 120], ['carotte', 40], ['oignon', 0.25], ['lait', 120], ['beurre', 10], ['fromage_rape', 25], ['salade', 0.2], ['farine'], ['herbes']],
+    s: ['Bolognaise : oignon, carotte râpée, viande, coulis, herbes, 15 min.', 'Béchamel : beurre fondu + 1 c.à.s de farine, puis le lait en fouettant jusqu’à épaississement.', 'Alterner pâtes, bolognaise, béchamel ; finir par le fromage. Four 180 °C 40 min.'] },
+  { id: 'w05', t: 'Potée lorraine', e: '🥬', m: 120, c: 'porc',
+    i: [['saucisse_fumee', 100], ['poitrine_fumee', 50], ['chou', 0.25], ['carotte', 100], ['navet', 60], ['pdt', 180], ['oignon', 0.25], ['laurier'], ['thym']],
+    s: ['Blanchir le chou en quartiers 5 min.', 'Dans une grande cocotte : poitrine, chou, carottes, navets, oignon, laurier, thym, couvrir d’eau. Mijoter 1 h.', 'Ajouter pommes de terre et saucisses, cuire encore 40 min.'],
+    tip: 'Une spécialité de chez vous, parfaite l’hiver.' },
+);
+RECIPES.forEach((r) => { if (r.m > 30) r.long = 1; });

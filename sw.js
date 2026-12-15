@@ -1,5 +1,5 @@
 // Popote – service worker : réseau d'abord, cache en secours (hors-ligne)
-const VERSION = '1.0.0'; // ⬅️ changer ce numéro à chaque mise en ligne = notification de mise à jour
+const VERSION = '1.1.0'; // ⬅️ changer ce numéro à chaque mise en ligne = notification de mise à jour
 const CACHE = 'popote-' + VERSION;
 const ASSETS = ['./', 'index.html', 'styles.css', 'app.js', 'data.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
 
