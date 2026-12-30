@@ -127,8 +127,16 @@ function memberMult(m, i, slot, date) {
   return date ? Number(memberDays(m)[slot][dayIdx(date)]) : 1;
 }
 const isWeekend = (date) => date && [0, 6].includes(parseYmd(date).getDay());
+// Invités d'un repas : g = adultes (1 portion), k = enfants (½ portion)
+const KID_PORTION = 0.5;
+const guestsOf = (slot, date) => { const o = presOf(slot, date) || {}; return { g: Number(o.g || 0), k: Number(o.k || 0) }; };
+function guestText(slot, date) {
+  const { g, k } = guestsOf(slot, date);
+  return [g && `${g} adulte${g > 1 ? 's' : ''}`, k && `${k} enfant${k > 1 ? 's' : ''}`].filter(Boolean).join(' et ');
+}
 function factorFor(slot, date) {
-  const t = settings().members.reduce((a, m, i) => a + Number(m.c || 0) * memberMult(m, i, slot, date), 0) + Number(presOf(slot, date)?.g || 0);
+  const { g, k } = guestsOf(slot, date);
+  const t = settings().members.reduce((a, m, i) => a + Number(m.c || 0) * memberMult(m, i, slot, date), 0) + g + k * KID_PORTION;
   return Math.round(t * 100) / 100;
 }
 const absentNames = (slot, date) => settings().members.filter((m, i) => !memberMult(m, i, slot, date)).map((m) => m.n);
@@ -641,14 +649,19 @@ function openRecipe(id, slotKey) {
 const SIZES = [[0, 'Absent'], [0.5, 'Demi-portion'], [1, 'Portion habituelle'], [1.5, '1,5 × sa portion'], [2, '2 × sa portion']];
 function openPresence(key) {
   const [date, slot] = key.split('|');
-  const g = Number(presOf(slot, date)?.g || 0);
+  const guests = guestsOf(slot, date);
+  const guestRow = (f, label, sub) => `<div class="li"><span class="name">${label}<br><span class="muted">${sub}</span></span>
+        <button class="btn small ghost" data-presg="-1" data-field="${f}" data-key="${esc(key)}" aria-label="${label} : un de moins">−</button><b>${guests[f]}</b><button class="btn small ghost" data-presg="1" data-field="${f}" data-key="${esc(key)}" aria-label="${label} : un de plus">+</button></div>`;
   openSheet(`<h1>👥 Qui mange ?</h1>
     <div class="muted">${slot === 'l' ? 'Midi' : 'Dîner'} du ${fmtDate(date, { weekday: 'long', day: 'numeric', month: 'long' })} · <b>${fmtPort(factorFor(slot, date))}</b></div>
     <div class="card" style="margin-top:10px">
     ${settings().members.map((m, i) => { const v = memberMult(m, i, slot, date);
       return `<label class="li"><span class="name">${esc(m.n)}</span><select data-presm="${i}" data-key="${esc(key)}">${SIZES.map(([x, l]) => `<option value="${x}" ${x === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>`; }).join('')}
-      <div class="li"><span class="name">Invités<br><span class="muted">portions adultes en plus</span></span>
-        <button class="btn small ghost" data-presg="-1" data-key="${esc(key)}" aria-label="Un invité de moins">−</button><b>${g.toLocaleString('fr-FR')}</b><button class="btn small ghost" data-presg="1" data-key="${esc(key)}" aria-label="Un invité de plus">+</button></div>
+    </div>
+    <h3>De passage</h3>
+    <div class="card">
+      ${guestRow('g', 'Adultes invités', '1 portion chacun')}
+      ${guestRow('k', 'Enfants invités', '½ portion chacun')}
     </div>
     <p class="muted">Valable pour ce repas seulement. Les quantités et la liste de courses suivent. Les habitudes de chaque semaine se règlent dans ⚙️ Réglages.</p>
     <div class="actions"><button class="btn" data-act="close">OK</button>${presOf(slot, date) ? `<button class="btn ghost" data-act="presreset" data-key="${esc(key)}">↺ Comme d’habitude</button>` : ''}</div>`);
@@ -656,7 +669,7 @@ function openPresence(key) {
 function setPresence(key, field, value) {
   const [date, slot] = key.split('|');
   const v = { ...(presOf(slot, date) || {}) };
-  if (field === 'g') { if (value > 0) v.g = value; else delete v.g; }
+  if (field === 'g' || field === 'k') { if (value > 0) v[field] = value; else delete v[field]; }
   else { const m = settings().members[field]; if (memberDays(m)[slot][dayIdx(date)] === value) delete v[field]; else v[field] = value; }
   commit({ t: 'pres', key, v: Object.keys(v).length ? v : null });
   openPresence(key);
@@ -736,7 +749,7 @@ function autofill() {
 function eventDescription(r, slot, date) {
   const f = factorFor(slot, date);
   const lines = recipeIngredientLines(r, f, date);
-  return `${r.e} ${r.t}\n⏱ ${r.m} min · ${f.toLocaleString('fr-FR')} portions\n${presOf(slot, date) && absentNames(slot, date).length ? `Absent(s) : ${absentNames(slot, date).join(', ')}\n` : ''}${r.src ? `Source : ${r.src}\n` : ''}\n` +
+  return `${r.e} ${r.t}\n⏱ ${r.m} min · ${f.toLocaleString('fr-FR')} portions\n${presOf(slot, date) && absentNames(slot, date).length ? `Absent(s) : ${absentNames(slot, date).join(', ')}\n` : ''}${guestText(slot, date) ? `Invités : ${guestText(slot, date)}\n` : ''}${r.src ? `Source : ${r.src}\n` : ''}\n` +
     `INGRÉDIENTS\n${lines.map((l) => `• ${l.name}${l.qty ? ' : ' + l.qty : ''}${l.note ? ' (' + l.note + ')' : ''}`).join('\n')}\n\n` +
     `PRÉPARATION\n${(r.s || []).map((x, i) => `${i + 1}. ${x}`).join('\n')}` +
     (r.tip ? `\n\n💡 ${r.tip}` : '') + `\n\n🍲 Popote : ${location.origin}${location.pathname}`;
@@ -879,7 +892,7 @@ document.addEventListener('click', async (e) => {
   const pres = t.closest('[data-pres]');
   if (pres) { openPresence(pres.dataset.pres); return; }
   const pg = t.closest('[data-presg]');
-  if (pg) { const [date, slot] = pg.dataset.key.split('|'); setPresence(pg.dataset.key, 'g', Math.max(0, Number(presOf(slot, date)?.g || 0) + Number(pg.dataset.presg))); return; }
+  if (pg) { const [date, slot] = pg.dataset.key.split('|'); const f = pg.dataset.field; setPresence(pg.dataset.key, f, Math.max(0, guestsOf(slot, date)[f] + Number(pg.dataset.presg))); return; }
 
   const sstep = t.closest('[data-stockstep]');
   if (sstep) { const k = sstep.dataset.stockstep; const c = CATALOG[k] || { u: stockItems()[k]?.u || 'pc' }; const cur = stockItems()[k]?.q || 0;
