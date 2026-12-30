@@ -7,6 +7,7 @@
   "background_color": "#f7f4ef",
   "theme_color": "#2f6f4f",
   "lang": "fr",
+  "share_target": { "action": "./", "method": "GET", "params": { "title": "s_title", "text": "s_text", "url": "s_url" } },
   "icons": [
     { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
     { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png" },

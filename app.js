@@ -18,6 +18,11 @@ const DAY_NAMES = ['Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi', 
 const fmtDate = (s, opts = { day: 'numeric', month: 'short' }) => parseYmd(s).toLocaleDateString('fr-FR', opts);
 const euro = (n) => n.toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' });
 const hashStr = (s) => { let h = 5381; for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0; return (h >>> 0).toString(36); };
+// Recherche tolérante : accents, pluriels, petits mots et ordre des mots ignorés
+const norm = (s) => String(s ?? '').toLowerCase().replace(/œ/g, 'oe').normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+const STOP = new Set(['de', 'du', 'des', 'd', 'l', 'la', 'le', 'les', 'a', 'au', 'aux', 'et', 'en', 'un', 'une', 'avec']);
+const words = (q) => norm(q).split(/[^a-z0-9]+/).filter((w) => w && !STOP.has(w)).map((w) => (w.length > 3 ? w.replace(/[sx]$/, '') : w));
+const findUrl = (t) => (String(t || '').match(/https?:\/\/[^\s<>"]+/i) || [''])[0].replace(/[).,;!]+$/, '');
 const shuffle = (a, rnd = Math.random) => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
 const seeded = (seed) => () => { seed = (seed * 1664525 + 1013904223) % 4294967296; return seed / 4294967296; };
 
@@ -41,7 +46,7 @@ const DEFAULT_SETTINGS = {
   autoDinners: 5,
   weekendLunch: true,
 };
-const emptyState = () => ({ v: 0, plan: {}, checked: {}, favs: {}, ai: {}, extras: {}, validated: {}, settings: null, prices: {}, repere: {}, receipts: [], stock: { at: null, items: {} } });
+const emptyState = () => ({ v: 0, plan: {}, checked: {}, favs: {}, ai: {}, extras: {}, validated: {}, settings: null, prices: {}, repere: {}, receipts: [], stock: { at: null, items: {} }, pres: {} });
 
 // Appliquer une opération (même code côté Apps Script)
 function applyOp(s, op) {
@@ -60,6 +65,10 @@ function applyOp(s, op) {
     }
     case 'fav': if (op.v) s.favs[op.id] = 1; else delete s.favs[op.id]; break;
     case 'aidel': delete s.ai[op.id]; break;
+    case 'pres': // présents d'un repas : multiplicateur par personne (0 = absent) + g = invités ; null = habitudes
+      s.pres = s.pres || {};
+      if (op.v) s.pres[op.key] = op.v; else delete s.pres[op.key];
+      break;
     case 'settings': s.settings = op.v; break;
     case 'extra': (s.extras[op.week] || (s.extras[op.week] = [])).push(op.item); break;
     case 'extradel': s.extras[op.week] = (s.extras[op.week] || []).filter((x) => x.id !== op.id); break;
@@ -97,10 +106,33 @@ function ingredients(r) {
     return { key: 'x:' + x.n.toLowerCase().trim(), n: x.n, q: x.q || 0, u: x.u || 'pc', r: x.r || 'au', pk: x.pk || 0, pp: x.pp || 0, pl: pl ? 1 : 0 };
   }).filter(Boolean);
 }
-const factorDinner = () => settings().members.reduce((a, m) => a + Number(m.c || 0), 0);
-const factorLunch = () => settings().members.filter((m) => m.lunch).reduce((a, m) => a + Number(m.c || 0), 0);
+const matches = (r, ws) => { const hay = norm(r.t + ' ' + ingredients(r).map((g) => g.n).join(' ')); return ws.every((w) => hay.includes(w)); };
+// titres d'abord, puis ingrédients
+function searchRecipes(rs, q) {
+  const ws = words(q); if (!ws.length) return rs;
+  const inTitle = (r) => { const t = norm(r.t); return ws.every((w) => t.includes(w)); };
+  const hit = rs.filter((r) => matches(r, ws));
+  return [...hit.filter(inTitle), ...hit.filter((r) => !inTitle(r))];
+}
+
+// ---------- Qui mange quand ----------
+// m.days = { l: [7 × 0/1], d: [7 × 0/1] } (lundi en premier) ; sans ce champ : ancien réglage « midi »
+const dayIdx = (date) => (parseYmd(date).getDay() + 6) % 7;
+const memberDays = (m) => m.days || { l: [0, 1, 2, 3, 4, 5, 6].map((i) => (i >= 5 || m.lunch ? 1 : 0)), d: [1, 1, 1, 1, 1, 1, 1] };
+const presOf = (slot, date) => (date && state.pres?.[`${date}|${slot}`]) || null;
+// multiplicateur de portion d'une personne à un repas (0 = absente)
+function memberMult(m, i, slot, date) {
+  const o = presOf(slot, date);
+  if (o && o[i] != null) return Number(o[i]);
+  return date ? Number(memberDays(m)[slot][dayIdx(date)]) : 1;
+}
 const isWeekend = (date) => date && [0, 6].includes(parseYmd(date).getDay());
-const factorFor = (slot, date) => (slot === 'l' && !isWeekend(date) ? factorLunch() : factorDinner());
+function factorFor(slot, date) {
+  const t = settings().members.reduce((a, m, i) => a + Number(m.c || 0) * memberMult(m, i, slot, date), 0) + Number(presOf(slot, date)?.g || 0);
+  return Math.round(t * 100) / 100;
+}
+const absentNames = (slot, date) => settings().members.filter((m, i) => !memberMult(m, i, slot, date)).map((m) => m.n);
+const fmtPort = (f) => (f ? `${f.toLocaleString('fr-FR')} portion${f >= 2 ? 's' : ''}` : 'personne');
 const monthOf = (date) => (date ? parseYmd(date) : new Date()).getMonth() + 1;
 
 // Saison : produit frais hors saison -> équivalent surgelé si disponible
@@ -167,9 +199,11 @@ async function api(action, data = {}) {
 }
 
 function adoptServer(srv) {
+  const before = JSON.stringify(state);
   state = Object.assign(emptyState(), srv || {});
   for (const op of queue) applyOp(state, op);
-  saveLocal(); render();
+  saveLocal();
+  if (JSON.stringify(state) !== before) render(); // ne pas effacer une saisie en cours si rien n'a changé
 }
 
 function commit(op) {
@@ -228,7 +262,7 @@ function weekPlanned(monday) {
 }
 function weekHash(monday) {
   const s = settings();
-  return hashStr(JSON.stringify([weekPlanned(monday).map((x) => [x.date, x.slot, x.r.id]), s.members, s.dinnerTime, s.lunchTime]));
+  return hashStr(JSON.stringify([weekPlanned(monday).map((x) => { const o = presOf(x.slot, x.date); return o ? [x.date, x.slot, x.r.id, o] : [x.date, x.slot, x.r.id]; }), s.members, s.dinnerTime, s.lunchTime]));
 }
 
 function balance(monday) {
@@ -282,19 +316,22 @@ function viewPlan() {
   const slotHtml = (d, slot) => {
     const id = state.plan[d]?.[slot]; const r = id && getRecipe(id);
     const lbl = slot === 'd' ? `Dîner<br>${s.dinnerTime}` : `Midi<br>${s.lunchTime}`;
-    if (!r) return `<div class="slot ${slot === 'l' ? 'lunch' : ''}" data-drop="${d}|${slot}" data-pick="${d}|${slot}"><div class="lbl">${lbl}</div><div>+ Glisser une recette ici</div></div>`;
+    const f = factorFor(slot, d);
+    const who = `<button class="who ${presOf(slot, d) ? 'custom' : ''} ${f ? '' : 'none'}" data-pres="${d}|${slot}" aria-label="Qui mange ? ${fmtPort(f)}">👥 ${f ? f.toLocaleString('fr-FR') : '0'}</button>`;
+    if (!r) return `<div class="slot ${slot === 'l' ? 'lunch' : ''}" data-drop="${d}|${slot}" data-pick="${d}|${slot}"><div class="lbl">${lbl}</div><div class="grow">${f ? '+ Glisser une recette ici' : 'Personne ne mange ici'}</div>${who}</div>`;
     return `<div class="slot filled ${slot === 'l' ? 'lunch' : ''}" data-drop="${d}|${slot}">
       <div class="lbl">${lbl}</div>
       <div class="rc" style="border:0;background:none;padding:0;flex:1;display:flex;gap:8px;align-items:center" data-drag="${esc(r.id)}" data-from="${d}|${slot}" data-open="${esc(r.id)}" data-slot="${d}|${slot}">
         <div class="em">${esc(r.e)}</div><div><div class="tt">${esc(r.t)}</div><div class="meta">⏱ ${fmtMin(r.m)} · ${(CATS[r.c] || {}).e || ''}${r.ant ? ' 🌴' : ''}${r.m > 30 && !isWeekend(d) ? ' · ⚠️ long pour un soir' : ''}</div></div>
-      </div></div>`;
+      </div>${who}</div>`;
   };
 
   const ideas = suggestions(ui.week).map((r) => `<div class="idea">${recipeCard(r)}</div>`).join('');
   const bal = balance(ui.week);
   const list = buildList(ui.week);
   const dinners = planned.filter((x) => x.slot === 'd').length;
-  const hfCost = (s.hfPrice / s.hfMeals) * planned.length;
+  const eaten = planned.filter((x) => factorFor(x.slot, x.date) > 0).length;
+  const hfCost = (s.hfPrice / s.hfMeals) * eaten;
 
   return `${cfg.url ? '' : onboardingCard()}
   <div class="weeknav">
@@ -319,18 +356,18 @@ function viewPlan() {
   </div>
   ${planned.length ? `<div class="card" style="margin-top:10px">
     <div class="total"><span>Courses estimées</span><span>≈ ${euro(list.total)}</span></div>
-    <div class="muted">HelloFresh pour ${planned.length} repas ≈ ${euro(hfCost)} · économie ≈ <b>${euro(Math.max(0, hfCost - list.total))}</b></div>
+    <div class="muted">HelloFresh pour ${eaten} repas ≈ ${euro(hfCost)} · économie ≈ <b>${euro(Math.max(0, hfCost - list.total))}</b></div>
   </div>` : ''}
   <div class="actions">
     <button class="btn secondary" data-act="golist">🛒 Liste de courses</button>
     <button class="btn ghost" data-act="clearweek">🗑 Vider la semaine</button>
     <button class="btn orange full" data-act="validate" ${planned.length ? '' : 'disabled'}>✅ Valider & envoyer les invitations</button>
   </div>
-  <p class="muted">Astuce : sur téléphone, <b>appuie 1/4 de seconde</b> sur une recette puis glisse-la. Tu peux aussi toucher un créneau vide pour choisir. Pour retirer un repas, glisse-le sur la corbeille.</p>`;
+  <p class="muted">Astuce : sur téléphone, <b>appuie 1/4 de seconde</b> sur une recette puis glisse-la. Tu peux aussi toucher un créneau vide pour choisir. Pour retirer un repas, glisse-le sur la corbeille. Touche <b>👥</b> pour dire qui mange à ce repas.</p>`;
 }
 
 function viewRecipes() {
-  const q = ui.q.toLowerCase();
+  const q = ui.q.trim();
   let rs = allRecipes();
   if (ui.filter === 'fav') rs = rs.filter((r) => state.favs[r.id]);
   else if (ui.filter === 'ai') rs = rs.filter((r) => r.ai);
@@ -338,11 +375,12 @@ function viewRecipes() {
   else if (ui.filter === 'long') rs = rs.filter((r) => r.m > 30);
   else if (ui.filter === 'season') rs = rs.filter((r) => seasonInfo(r).badge);
   else if (ui.filter !== 'all') rs = rs.filter((r) => r.c === ui.filter);
-  if (q) rs = rs.filter((r) => (r.t + ' ' + ingredients(r).map((g) => g.n).join(' ')).toLowerCase().includes(q));
+  if (q) rs = searchRecipes(rs, q);
   const chips = [['all', 'Toutes'], ['fav', '⭐ Favoris'], ['season', '🌱 De saison'], ['ant', '🌴 Antillais'], ['long', '🕰 Week-end'], ['ai', '✨ IA & importées'], ...Object.entries(CATS).map(([k, c]) => [k, c.e + ' ' + c.n])]
     .map(([k, l]) => `<button class="chip ${ui.filter === k ? 'on' : ''}" data-filter="${k}">${l}</button>`).join('');
   return `
-  <div class="card aibox">
+  <input class="search" id="search" placeholder="🔍 Nom d’un plat ou ingrédient (ex : salade de gésiers)" value="${esc(ui.q)}">
+  ${q.length >= 3 ? askAI(q) : `<div class="card aibox" style="margin-top:10px">
     <b>✨ Nouvelles idées avec l’IA</b>
     <div class="muted" style="margin:4px 0 8px">Décris une envie : de saison, un ingrédient à finir, un plat préféré des enfants…</div>
     <div class="chips">${[['soir', '⚡ Soir rapide'], ['frigo', '🧺 Avec mon stock'], ['midi_ant', '🌴 Midi antillais'], ['weekend', '🕰 Week-end mijoté'], ['weekend_ant', '🌴 Week-end antillais']]
@@ -352,21 +390,23 @@ function viewRecipes() {
   </div>
   <div class="card" style="margin-top:10px">
     <b>📥 Importer une recette</b>
-    <div class="muted" style="margin:4px 0 8px">Photo d’une fiche HelloFresh (recto + verso), PDF ou texte copié : Popote la convertit avec les produits Leclerc et vos portions.</div>
+    <div class="muted" style="margin:4px 0 8px">Lien d’un site de cuisine, texte copié, photo d’une fiche HelloFresh (recto + verso) ou PDF : Popote la convertit avec les produits Leclerc et vos portions.</div>
+    <textarea id="importText" placeholder="Colle ici un lien (https://…) ou le texte d’une recette">${esc(ui.importText || '')}</textarea>
+    <div class="row" style="margin:6px 0 10px"><button class="btn grow" data-act="importtext">Importer</button><button class="btn secondary" data-act="pasteimport">📋 Coller</button></div>
     <label class="btn secondary block" style="text-align:center">📷 Choisir photo(s) ou PDF<input type="file" accept="image/*,application/pdf" multiple id="importInput" hidden></label>
-    <textarea id="importText" placeholder="…ou colle ici le texte d’une recette" style="margin-top:8px"></textarea>
-    <button class="btn block" data-act="importtext" style="margin-top:6px">Importer le texte</button>
-  </div>
-  <input class="search" id="search" placeholder="🔍 Rechercher (nom, ingrédient…)" value="${esc(ui.q)}" style="margin-top:12px">
+  </div>`}
   <div class="chips">${chips}</div>
   <div class="grid">${rs.map((r) => recipeCard(r)).join('') || '<p class="muted">Aucune recette.</p>'}</div>`;
 }
+
+const askAI = (q, slotKey = '') => `<button class="btn orange block" style="margin:8px 0" data-act="findai" data-q="${esc(q)}" data-slot="${esc(slotKey)}">✨ Demander la recette « ${esc(q)} » à l’IA</button>`;
 
 // ---------- Liste de courses ----------
 function buildList(monday) {
   const agg = new Map(); const pantry = new Map();
   for (const { date, slot, r } of weekPlanned(monday)) {
     const f = factorFor(slot, date);
+    if (!f) continue; // personne ne mange : rien à acheter
     for (const g of ingredientsFor(r, date)) {
       if (g.pl || g.r === 'pl') { pantry.set(g.key, { key: g.key, n: g.n, r: 'pl' }); continue; }
       const cur = agg.get(g.key) || { ...g, q: 0, recipes: new Set() };
@@ -543,9 +583,9 @@ function viewSettings() {
     ${s.members.map((m, i) => `<div class="member">
       <input data-m="${i}" data-f="n" value="${esc(m.n)}">
       <input data-m="${i}" data-f="c" type="number" step="0.1" min="0" value="${m.c}" title="Portion (1 = adulte)">
-      <label><input type="checkbox" data-m="${i}" data-f="lunch" ${m.lunch ? 'checked' : ''}>midi</label>
+      <div class="wk">${[['l', 'Midi'], ['d', 'Dîner']].map(([sl, lb]) => `<span>${lb}</span>${memberDays(m)[sl].map((v, k) => `<button class="${v ? 'on' : ''}" data-wk="${i}|${sl}|${k}" aria-pressed="${!!v}" aria-label="${esc(m.n)}, ${DAY_NAMES[k]} ${lb.toLowerCase()}">${'LMMJVSD'[k]}</button>`).join('')}`).join('')}</div>
     </div>`).join('')}
-    <p class="muted">1 = une portion adulte. Dîner : <b>${factorDinner().toLocaleString('fr-FR')} portions</b> · Midi : <b>${factorLunch().toLocaleString('fr-FR')} portions</b> (personnes cochées « midi »).</p>
+    <p class="muted">Portion : 1 = un adulte normal. Touche un jour pour dire si la personne mange à la maison (vert) ou non (gris), chaque semaine. Pour une exception, touche 👥 sur le repas dans le planning.</p>
     <div class="row"><button class="btn small ghost" data-act="addmember">+ Personne</button><button class="btn small ghost" data-act="delmember">− Dernière</button></div>
   </div>
 
@@ -575,13 +615,15 @@ function closeSheet() { $('#sheet').classList.add('hidden'); $('#sheetBody').inn
 function openRecipe(id, slotKey) {
   const r = getRecipe(id); if (!r) return;
   const [sdate, slot] = slotKey ? slotKey.split('|') : [null, 'd'];
-  const f = factorFor(slot, sdate);
+  const f = sdate ? factorFor(slot, sdate) : factorFor('d', null);
   const lines = recipeIngredientLines(r, f, sdate);
   const cat = CATS[r.c] || {};
   openSheet(`
     <div class="hero">${esc(r.e)}</div>
     <h1>${esc(r.t)}</h1>
-    <div class="muted">⏱ ${fmtMin(r.m)} · ${cat.e || ''} ${cat.n || ''}${r.ant ? ' · 🌴 Antillais' : ''}${r.imp ? ' · 📥 Importée' : r.ai ? ' · ✨ IA' : ''}${seasonInfo(r).badge ? ' · 🌱 de saison' : ''} · pour <b>${f.toLocaleString('fr-FR')} portions</b> (${slot === 'l' ? 'midi' : 'dîner'})</div>
+    <div class="muted">⏱ ${fmtMin(r.m)} · ${cat.e || ''} ${cat.n || ''}${r.ant ? ' · 🌴 Antillais' : ''}${r.imp ? ' · 📥 Importée' : r.ai ? ' · ✨ IA' : ''}${seasonInfo(r).badge ? ' · 🌱 de saison' : ''} · pour <b>${fmtPort(f)}</b>${sdate ? ` (${slot === 'l' ? 'midi' : 'dîner'})` : ''}</div>
+    ${/^https?:\/\//i.test(r.src || '') ? `<div class="muted"><a href="${esc(r.src)}" target="_blank" rel="noopener noreferrer">🔗 Voir la recette d’origine</a></div>` : ''}
+    ${slotKey ? `<button class="btn small secondary" data-pres="${esc(slotKey)}" style="margin-top:8px">👥 Qui mange à ce repas ?</button>` : ''}
     ${r.tip ? `<div class="tip">💡 ${esc(r.tip)}</div>` : ''}
     <h3>Ingrédients</h3>
     <ul class="ing">${lines.map((l) => `<li><span>${esc(l.name)}${repTag(l.key)}${l.note ? `<br><span class="muted">${esc(l.note)}</span>` : ''}</span><b>${esc(l.qty)}</b></li>`).join('')}</ul>
@@ -593,6 +635,31 @@ function openRecipe(id, slotKey) {
                 : `<button class="btn" data-act="addto" data-id="${esc(r.id)}">📅 Planifier</button>`}
       ${r.ai ? `<button class="btn ghost full" data-act="delai" data-id="${esc(r.id)}">Supprimer cette recette</button>` : ''}
     </div>`);
+}
+
+// Présents à un repas précis (exception aux habitudes de la semaine)
+const SIZES = [[0, 'Absent'], [0.5, 'Demi-portion'], [1, 'Portion habituelle'], [1.5, '1,5 × sa portion'], [2, '2 × sa portion']];
+function openPresence(key) {
+  const [date, slot] = key.split('|');
+  const g = Number(presOf(slot, date)?.g || 0);
+  openSheet(`<h1>👥 Qui mange ?</h1>
+    <div class="muted">${slot === 'l' ? 'Midi' : 'Dîner'} du ${fmtDate(date, { weekday: 'long', day: 'numeric', month: 'long' })} · <b>${fmtPort(factorFor(slot, date))}</b></div>
+    <div class="card" style="margin-top:10px">
+    ${settings().members.map((m, i) => { const v = memberMult(m, i, slot, date);
+      return `<label class="li"><span class="name">${esc(m.n)}</span><select data-presm="${i}" data-key="${esc(key)}">${SIZES.map(([x, l]) => `<option value="${x}" ${x === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>`; }).join('')}
+      <div class="li"><span class="name">Invités<br><span class="muted">portions adultes en plus</span></span>
+        <button class="btn small ghost" data-presg="-1" data-key="${esc(key)}" aria-label="Un invité de moins">−</button><b>${g.toLocaleString('fr-FR')}</b><button class="btn small ghost" data-presg="1" data-key="${esc(key)}" aria-label="Un invité de plus">+</button></div>
+    </div>
+    <p class="muted">Valable pour ce repas seulement. Les quantités et la liste de courses suivent. Les habitudes de chaque semaine se règlent dans ⚙️ Réglages.</p>
+    <div class="actions"><button class="btn" data-act="close">OK</button>${presOf(slot, date) ? `<button class="btn ghost" data-act="presreset" data-key="${esc(key)}">↺ Comme d’habitude</button>` : ''}</div>`);
+}
+function setPresence(key, field, value) {
+  const [date, slot] = key.split('|');
+  const v = { ...(presOf(slot, date) || {}) };
+  if (field === 'g') { if (value > 0) v.g = value; else delete v.g; }
+  else { const m = settings().members[field]; if (memberDays(m)[slot][dayIdx(date)] === value) delete v[field]; else v[field] = value; }
+  commit({ t: 'pres', key, v: Object.keys(v).length ? v : null });
+  openPresence(key);
 }
 
 function openDayPicker(id) {
@@ -611,7 +678,11 @@ function openRecipePicker(slotKey) {
   const sugg = suggestions(ui.week, 80).sort((a, b) => rank(a) - rank(b));
   openSheet(`<h1>${slot === 'd' ? 'Dîner' : 'Midi'} du ${fmtDate(d, { weekday: 'long', day: 'numeric', month: 'long' })}</h1>
     <input class="search" id="pickSearch" placeholder="🔍 Rechercher" style="margin:8px 0">
-    <div id="pickList">${sugg.map((r) => `<button class="pick" data-place="${slotKey}" data-id="${esc(r.id)}"><span class="em">${esc(r.e)}</span><span class="grow">${esc(r.t)}<br><span class="muted">⏱ ${fmtMin(r.m)} · ${(CATS[r.c] || {}).e || ''}${r.ant ? ' 🌴' : ''}</span></span></button>`).join('')}</div>`);
+    <div id="pickList" data-slotkey="${esc(slotKey)}">${pickButtons(sugg, slotKey)}</div>`);
+  openRecipePicker.base = sugg;
+}
+function pickButtons(rs, slotKey) {
+  return rs.map((r) => `<button class="pick" data-place="${esc(slotKey)}" data-id="${esc(r.id)}"><span class="em">${esc(r.e)}</span><span class="grow">${esc(r.t)}<br><span class="muted">⏱ ${fmtMin(r.m)} · ${(CATS[r.c] || {}).e || ''}${r.ant ? ' 🌴' : ''}</span></span></button>`).join('');
 }
 
 // ---------- Actions ----------
@@ -635,7 +706,7 @@ function autofill() {
   const chosenCats = shuffle(cats.slice(0, need));
   const used = new Set(weekPlanned(ui.week).map((x) => x.r.id));
   const recent = recentIds(ui.week);
-  const emptyDays = days.filter((d) => !state.plan[d]?.d);
+  const emptyDays = days.filter((d) => !state.plan[d]?.d && factorFor('d', d) > 0);
   for (const c of chosenCats) {
     const day = emptyDays.shift(); if (!day) break;
     const pool = allRecipes().filter((r) => r.c === c && !used.has(r.id) && r.m <= 30 && seasonInfo(r, monthOf(day)).off === 0);
@@ -651,7 +722,7 @@ function autofill() {
   }
   if (s.weekendLunch) {
     days.slice(5).forEach((day, i) => {
-      if (state.plan[day]?.l) return;
+      if (state.plan[day]?.l || !factorFor('l', day)) return;
       const pool = allRecipes().filter((r) => r.long && !used.has(r.id) && (i === 0 ? r.ant : true));
       const fresh = pool.filter((r) => !recent.has(r.id));
       const cand = fresh.length ? fresh : pool;
@@ -665,7 +736,7 @@ function autofill() {
 function eventDescription(r, slot, date) {
   const f = factorFor(slot, date);
   const lines = recipeIngredientLines(r, f, date);
-  return `${r.e} ${r.t}\n⏱ ${r.m} min · ${f.toLocaleString('fr-FR')} portions\n\n` +
+  return `${r.e} ${r.t}\n⏱ ${r.m} min · ${f.toLocaleString('fr-FR')} portions\n${presOf(slot, date) && absentNames(slot, date).length ? `Absent(s) : ${absentNames(slot, date).join(', ')}\n` : ''}${r.src ? `Source : ${r.src}\n` : ''}\n` +
     `INGRÉDIENTS\n${lines.map((l) => `• ${l.name}${l.qty ? ' : ' + l.qty : ''}${l.note ? ' (' + l.note + ')' : ''}`).join('\n')}\n\n` +
     `PRÉPARATION\n${(r.s || []).map((x, i) => `${i + 1}. ${x}`).join('\n')}` +
     (r.tip ? `\n\n💡 ${r.tip}` : '') + `\n\n🍲 Popote : ${location.origin}${location.pathname}`;
@@ -674,7 +745,7 @@ function eventDescription(r, slot, date) {
 async function validateWeek() {
   if (!cfg.url) { toast('Configure d’abord la synchronisation dans Réglages ⚙️'); return; }
   const s = settings();
-  const planned = weekPlanned(ui.week);
+  const planned = weekPlanned(ui.week).filter((x) => factorFor(x.slot, x.date) > 0);
   if (!confirm(`Envoyer ${planned.length} invitation(s) Google Agenda pour la semaine du ${fmtDate(ui.week, { day: 'numeric', month: 'long' })} ?`)) return;
   const items = planned.map(({ date, slot, r }) => ({
     key: `${date}|${slot}`,
@@ -710,15 +781,35 @@ async function fileToPart(file) {
 
 function busy(msg) { openSheet(`<div style="text-align:center;padding:30px 0"><div class="spinner" style="width:28px;height:28px"></div><p>${esc(msg)}</p></div>`); }
 
-async function importRecipe(files, text) {
+async function findRecipe(title, slotKey) {
+  if (!cfg.url) { toast('Configure d’abord la synchronisation ⚙️'); return; }
+  busy(`Recherche de « ${title} »… (≈ 30 s)`);
+  try {
+    const j = await api('find', { title, catalog: catalogText() });
+    adoptServer(j.state);
+    if (slotKey) placeRecipe(slotKey, j.ids[0]);
+    openRecipe(j.ids[0], slotKey || undefined);
+    toast(slotKey ? '✨ Recette ajoutée au planning' : '✨ Recette ajoutée à vos recettes');
+  } catch (e) { closeSheet(); toast('❌ ' + e.message, 6000); }
+}
+
+// Un lien seul (ou un court message contenant un lien) → lecture de la page ; sinon texte de recette
+function importTyped(text) {
+  const t = String(text || '').trim(); if (!t) return;
+  const url = findUrl(t);
+  if (url && t.length - url.length < 200) importRecipe([], '', url); else importRecipe([], t);
+}
+
+async function importRecipe(files, text, url) {
   if (!cfg.url) { toast('Configure d’abord la synchronisation ⚙️'); return; }
   busy('Lecture de la recette… (≈ 30 à 60 s)');
   try {
     const parts = [];
     for (const f of files || []) parts.push(await fileToPart(f));
-    const j = await api('import', { parts, text: text || '', catalog: catalogText() });
+    const j = await api('import', { parts, text: text || '', url: url || '', catalog: catalogText() });
     adoptServer(j.state); closeSheet();
-    ui.tab = 'recipes'; ui.filter = 'ai'; render();
+    ui.tab = 'recipes'; ui.filter = 'ai'; ui.q = ''; ui.importText = ''; render();
+    if (j.ids?.length === 1) openRecipe(j.ids[0]);
     toast(`📥 ${j.added} recette(s) importée(s)`);
   } catch (e) { closeSheet(); toast('❌ ' + e.message, 6000); }
 }
@@ -760,9 +851,14 @@ function readMembersForm() {
   const members = s.members.map((m) => ({ ...m }));
   document.querySelectorAll('#members [data-m]').forEach((el) => {
     const m = members[+el.dataset.m]; const f = el.dataset.f;
-    m[f] = f === 'lunch' ? el.checked : f === 'c' ? Number(el.value) : el.value;
+    m[f] = f === 'c' ? Number(el.value) : el.value;
   });
   return members;
+}
+// Tout le formulaire d'un coup, pour ne rien perdre quand on touche un jour
+function readSettingsForm() {
+  return { ...settings(), members: readMembersForm(), dinnerTime: $('#setDinner').value || '19:30', lunchTime: $('#setLunch').value || '11:00',
+    autoDinners: Math.min(7, Math.max(1, +$('#setAuto').value || 5)), weekendLunch: $('#setWeLunch').checked, hfPrice: +$('#setHfPrice').value || 100, hfMeals: +$('#setHfMeals').value || 5 };
 }
 
 document.addEventListener('click', async (e) => {
@@ -773,6 +869,17 @@ document.addEventListener('click', async (e) => {
 
   const place = t.closest('[data-place]');
   if (place) { placeRecipe(place.dataset.place, place.dataset.id); closeSheet(); toast('Ajouté au planning ✔'); return; }
+
+  const wk = t.closest('[data-wk]');
+  if (wk) {
+    const [i, sl, k] = wk.dataset.wk.split('|'); const v = readSettingsForm(); const m = v.members[+i];
+    const days = { l: [...memberDays(m).l], d: [...memberDays(m).d] }; days[sl][+k] = days[sl][+k] ? 0 : 1; m.days = days;
+    commit({ t: 'settings', v }); return;
+  }
+  const pres = t.closest('[data-pres]');
+  if (pres) { openPresence(pres.dataset.pres); return; }
+  const pg = t.closest('[data-presg]');
+  if (pg) { const [date, slot] = pg.dataset.key.split('|'); setPresence(pg.dataset.key, 'g', Math.max(0, Number(presOf(slot, date)?.g || 0) + Number(pg.dataset.presg))); return; }
 
   const sstep = t.closest('[data-stockstep]');
   if (sstep) { const k = sstep.dataset.stockstep; const c = CATALOG[k] || { u: stockItems()[k]?.u || 'pc' }; const cur = stockItems()[k]?.q || 0;
@@ -837,13 +944,17 @@ document.addEventListener('click', async (e) => {
       case 'stockreset': if (confirm('Vider tout l’inventaire ?')) commit({ t: 'stockreset', at: new Date().toISOString() }); return;
       case 'stockplan': ui.tab = 'plan'; if (stockAt()) ui.week = mondayOf(new Date(stockAt())); render(); window.scrollTo(0, 0); return;
       case 'stockai': ui.tab = 'recipes'; ui.aiMode = 'frigo'; render(); window.scrollTo(0, 0); return;
-      case 'importtext': { const t = $('#importText').value.trim(); if (t) importRecipe([], t); return; }
-      case 'addmember': { const s = settings(); commit({ t: 'settings', v: { ...s, members: [...readMembersForm(), { n: 'Nouvelle personne', c: 1, lunch: false }] } }); return; }
-      case 'delmember': { const s = settings(); const m = readMembersForm(); m.pop(); commit({ t: 'settings', v: { ...s, members: m } }); return; }
+      case 'importtext': ui.importText = $('#importText').value; importTyped(ui.importText); return;
+      case 'pasteimport':
+        try { ui.importText = await navigator.clipboard.readText(); $('#importText').value = ui.importText; } catch { toast('Colle le lien dans le champ', 4000); }
+        return;
+      case 'importshared': closeSheet(); importTyped(ui.importText); return;
+      case 'findai': findRecipe(el.dataset.q, el.dataset.slot); return;
+      case 'presreset': commit({ t: 'pres', key: el.dataset.key, v: null }); openPresence(el.dataset.key); return;
+      case 'addmember': { const v = readSettingsForm(); v.members.push({ n: 'Nouvelle personne', c: 1, lunch: false }); commit({ t: 'settings', v }); return; }
+      case 'delmember': { const v = readSettingsForm(); v.members.pop(); commit({ t: 'settings', v }); return; }
       case 'savesettings': {
-        const s = settings();
-        commit({ t: 'settings', v: { ...s, members: readMembersForm(), dinnerTime: $('#setDinner').value || '19:30', lunchTime: $('#setLunch').value || '11:00',
-          autoDinners: Math.min(7, Math.max(1, +$('#setAuto').value || 5)), weekendLunch: $('#setWeLunch').checked, hfPrice: +$('#setHfPrice').value || 100, hfMeals: +$('#setHfMeals').value || 5 } });
+        commit({ t: 'settings', v: readSettingsForm() });
         toast('Réglages enregistrés ✔'); return;
       }
     }
@@ -866,20 +977,15 @@ document.addEventListener('change', (e) => {
     return;
   }
   if (e.target.id === 'importInput' && e.target.files.length) { importRecipe([...e.target.files]); e.target.value = ''; return; }
+  if (e.target.dataset.presm) { setPresence(e.target.dataset.key, Number(e.target.dataset.presm), Number(e.target.value)); return; }
   const c = e.target.closest('[data-check]');
   if (c) commit({ t: 'check', week: ui.week, key: c.dataset.check, v: c.checked });
 });
 document.addEventListener('input', (e) => {
   if (e.target.id === 'search') { ui.q = e.target.value; const pos = e.target.selectionStart; render(); const s = $('#search'); s.focus(); s.setSelectionRange(pos, pos); }
   if (e.target.id === 'pickSearch') {
-    const q = e.target.value.toLowerCase();
-    document.querySelectorAll('#pickList .pick').forEach((b) => { b.style.display = b.textContent.toLowerCase().includes(q) ? '' : 'none'; });
-    if (q && !document.querySelector('#pickList .pick:not([style*="none"])')) {
-      // élargir à toutes les recettes
-      const slotKey = document.querySelector('#pickList .pick')?.dataset.place;
-      const extra = allRecipes().filter((r) => r.t.toLowerCase().includes(q));
-      $('#pickList').insertAdjacentHTML('beforeend', extra.map((r) => `<button class="pick" data-place="${slotKey}" data-id="${esc(r.id)}"><span class="em">${esc(r.e)}</span><span class="grow">${esc(r.t)}</span></button>`).join(''));
-    }
+    const q = e.target.value.trim(); const list = $('#pickList'); const slotKey = list.dataset.slotkey;
+    list.innerHTML = pickButtons(q ? searchRecipes(allRecipes(), q) : openRecipePicker.base, slotKey) + (q.length >= 3 ? askAI(q, slotKey) : '');
   }
 });
 document.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.id === 'extraInput') $('[data-act="addextra"]').click(); });
@@ -984,6 +1090,14 @@ function setupUpdates() {
   if (m) {
     try { cfg = JSON.parse(decodeURIComponent(escape(atob(m[1])))); LS.set('popote_cfg', cfg); toast('✅ Popote configurée !'); } catch { toast('Lien d’installation invalide'); }
     history.replaceState(null, '', location.pathname);
+  }
+  // Lien partagé depuis une autre app (Android : Partager → Popote)
+  const sp = new URLSearchParams(location.search);
+  const shared = ['s_title', 's_text', 's_url'].map((k) => sp.get(k)).filter(Boolean).join('\n');
+  if (shared) {
+    history.replaceState(null, '', location.pathname);
+    ui.tab = 'recipes'; ui.importText = findUrl(shared) || shared;
+    openSheet(`<h1>📥 Importer cette recette ?</h1><p class="muted" style="word-break:break-word">${esc(ui.importText.slice(0, 300))}</p><button class="btn block" data-act="importshared">Importer dans Popote</button>`);
   }
   render();
   setSync(cfg.url ? 'busy' : '');

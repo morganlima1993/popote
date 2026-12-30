@@ -47,7 +47,7 @@ h3 { font-size: 15px; margin: 14px 4px 6px; color: var(--muted); text-transform:
 .btn.orange { background: var(--orange); }
 .btn.ghost { background: transparent; border: 1px solid var(--line); color: var(--ink); font-weight: 600; }
 .btn.small { padding: 7px 10px; font-size: 14px; border-radius: 10px; }
-.btn.block { width: 100%; }
+.btn.block { display: block; width: 100%; }
 .btn:disabled { opacity: .5; }
 
 /* Semaine */
@@ -139,9 +139,15 @@ body.dragging { overflow: hidden; }
 .field { display: block; margin: 8px 0; }
 .field span { display: block; font-size: 13px; color: var(--muted); margin-bottom: 4px; }
 .field input, .field select { width: 100%; border: 1px solid var(--line); border-radius: 10px; padding: 9px 10px; background: #fff; }
-.member { display: grid; grid-template-columns: 1fr 70px auto; gap: 6px; align-items: center; margin: 6px 0; }
+.member { display: grid; grid-template-columns: 1fr 70px; gap: 6px; align-items: center; margin: 0 0 14px; }
+.wk { grid-column: 1 / -1; display: grid; grid-template-columns: 44px repeat(7, 1fr); gap: 4px; align-items: center; font-size: 12px; color: var(--muted); }
+.wk button { border: 1px solid var(--line); background: #eeebe5; color: var(--muted); border-radius: 8px; height: 36px; padding: 0; font-size: 13px; }
+.wk button.on { background: var(--green); border-color: var(--green); color: #fff; font-weight: 700; }
+.who { flex: 0 0 auto; border: 1px solid var(--line); background: #fff; color: var(--ink); border-radius: 99px; padding: 8px 10px; font-size: 13px; white-space: nowrap; }
+.who.custom { border-color: var(--orange); box-shadow: 0 0 0 1px var(--orange) inset; }
+.who.none { color: var(--red); }
+.li select { border: 1px solid var(--line); border-radius: 10px; padding: 8px; background: #fff; max-width: 55%; }
 .member input { border: 1px solid var(--line); border-radius: 10px; padding: 8px; background: #fff; width: 100%; }
-.member label { font-size: 12px; display: flex; align-items: center; gap: 4px; }
 
 .toast { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(84px + var(--safe-b)); z-index: 60; background: var(--ink); color: #fff;
   padding: 10px 16px; border-radius: 12px; font-size: 14px; max-width: 90vw; text-align: center; }
