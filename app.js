@@ -662,9 +662,36 @@ function openPresence(key) {
     <div class="card">
       ${guestRow('g', 'Adultes invités', '1 portion chacun')}
       ${guestRow('k', 'Enfants invités', '½ portion chacun')}
+      ${guests.g || guests.k ? `<button class="btn secondary block" style="margin-top:10px" data-act="guestcopy" data-key="${esc(key)}">📋 Reporter sur d’autres repas</button>` : ''}
     </div>
     <p class="muted">Valable pour ce repas seulement. Les quantités et la liste de courses suivent. Les habitudes de chaque semaine se règlent dans ⚙️ Réglages.</p>
     <div class="actions"><button class="btn" data-act="close">OK</button>${presOf(slot, date) ? `<button class="btn ghost" data-act="presreset" data-key="${esc(key)}">↺ Comme d’habitude</button>` : ''}</div>`);
+}
+// Reporter les invités d'un repas sur d'autres repas (les absences de la famille ne bougent pas)
+function openGuestCopy(key) {
+  const [date, slot] = key.split('|');
+  const meals = Array.from({ length: 7 }, (_, i) => addDays(date, i)).flatMap((d) => [[d, 'l'], [d, 'd']]).filter(([d, sl]) => `${d}|${sl}` !== key);
+  openSheet(`<h1>📋 Reporter les invités</h1>
+    <div class="muted"><b>${guestText(slot, date)}</b> · coche les repas où ils sont là</div>
+    <button class="btn small ghost" data-act="guestall" style="margin-top:8px">☑️ Tout cocher / décocher</button>
+    <div class="card" style="margin-top:8px" id="guestMeals">
+    ${meals.map(([d, sl]) => { const cur = guestText(sl, d); const r = getRecipe(state.plan[d]?.[sl]);
+      return `<label class="li"><input type="checkbox" value="${d}|${sl}"><span class="name">${sl === 'l' ? '☀️ Midi' : '🌙 Dîner'} · ${fmtDate(d, { weekday: 'long', day: 'numeric', month: 'short' })}<br><span class="muted">${esc([r?.t, cur && `déjà ${cur}`].filter(Boolean).join(' · ') || 'rien de prévu')}</span></span></label>`; }).join('')}
+    </div>
+    <div class="actions"><button class="btn full" data-act="guestapply" data-key="${esc(key)}">Ajouter aux repas cochés</button>
+      <button class="btn ghost full" data-act="guestremove" data-key="${esc(key)}">Retirer les invités des repas cochés</button></div>`);
+}
+function applyGuests(key, remove) {
+  const targets = [...document.querySelectorAll('#guestMeals input:checked')].map((x) => x.value);
+  if (!targets.length) { toast('Coche au moins un repas'); return; }
+  const [date, slot] = key.split('|');
+  const { g, k } = remove ? { g: 0, k: 0 } : guestsOf(slot, date);
+  for (const t of targets) {
+    const [d, sl] = t.split('|'); const v = { ...(presOf(sl, d) || {}) };
+    delete v.g; delete v.k; if (g) v.g = g; if (k) v.k = k;
+    commit({ t: 'pres', key: t, v: Object.keys(v).length ? v : null });
+  }
+  closeSheet(); toast(`${remove ? 'Invités retirés de' : 'Invités ajoutés à'} ${targets.length} repas ✔`);
 }
 function setPresence(key, field, value) {
   const [date, slot] = key.split('|');
@@ -963,6 +990,10 @@ document.addEventListener('click', async (e) => {
         return;
       case 'importshared': closeSheet(); importTyped(ui.importText); return;
       case 'findai': findRecipe(el.dataset.q, el.dataset.slot); return;
+      case 'guestcopy': openGuestCopy(el.dataset.key); return;
+      case 'guestall': { const b = [...document.querySelectorAll('#guestMeals input')]; const on = b.some((x) => !x.checked); b.forEach((x) => { x.checked = on; }); return; }
+      case 'guestapply': applyGuests(el.dataset.key, false); return;
+      case 'guestremove': applyGuests(el.dataset.key, true); return;
       case 'presreset': commit({ t: 'pres', key: el.dataset.key, v: null }); openPresence(el.dataset.key); return;
       case 'addmember': { const v = readSettingsForm(); v.members.push({ n: 'Nouvelle personne', c: 1, lunch: false }); commit({ t: 'settings', v }); return; }
       case 'delmember': { const v = readSettingsForm(); v.members.pop(); commit({ t: 'settings', v }); return; }
